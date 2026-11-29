@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Hanime1 专用视频直链提取（最高画质 · 批量下载）
+// @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      4.1.1
+// @version      4.1.2
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper

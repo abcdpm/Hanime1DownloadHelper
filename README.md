@@ -63,6 +63,10 @@ Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）
 
 <https://github.com/abcdpm/Hanime1DownloadHelper/raw/refs/heads/main/hanime1-download-helper.user.js>
 
+> **维护须知**：`@name` 必须保持 `Hanime1 专用视频直链提取` 不变（**不要加括号后缀**）。
+> 油猴用 `@name` + `@namespace` 识别脚本，名字一变就会被当成另一个脚本、无法覆盖更新；
+> 发版只需递增 `@version`。回归测试「`@name` 保持稳定」会拦住这类改动。
+
 ## 实现要点
 
 - **播放页零请求**：`#player` 里的 `<source size="2160">` 已包含全部画质，直接读 DOM 取最大。
@@ -88,7 +92,7 @@ npm test
 
 | 测试文件 | 用例 | 覆盖范围 |
 |---|---|---|
-| `tests/parser.test.js` | 52 | 直链解析、最高画质选择、版本变体、过期判断、标题清洗与「按配置取标题/回退」、设置范围校正（含标题来源白名单）、下载记录去重/淘汰、进度百分比、元数据（`@match`/`@grant`/`@updateURL`/`@downloadURL`/版本号）、边界用例 |
+| `tests/parser.test.js` | 53 | 直链解析、最高画质选择、版本变体、过期判断、标题清洗与「按配置取标题/回退」、设置范围校正（含标题来源白名单）、下载记录去重/淘汰、进度百分比、元数据（`@name` 稳定性/`@match`/`@grant`/`@updateURL`/`@downloadURL`/版本号）、边界用例 |
 | `tests/dom.test.js` | 44 | 三个页面的按钮注入与位置、静默下载（`saveAs=false`）、文件名与**三种标题来源切换**、进度回写、失败与取消、过期重解析、队列/并发/出队、勾选批量下载、已下载变灰、通知栏与重试、设置面板持久化、懒加载、幂等、无 `GM_download` 兜底 |
 
 测试基于 `tests/fixtures/` 下**脱敏后的固定样本**（**不依赖** `Sample/` 目录）：

@@ -257,6 +257,13 @@ test('提供仓库主页与问题反馈链接', () => {
     assert.ok(/@supportURL\s+https:\/\/github\.com\/abcdpm\/Hanime1DownloadHelper/.test(meta), '缺少 @supportURL');
 });
 
+test('@name 保持稳定：不含括号，便于油猴覆盖更新', () => {
+    const name = metaValue(readMeta(), 'name');
+    assert.strictEqual(name, 'Hanime1 专用视频直链提取', '@name 被改动了：' + name);
+    assert.ok(!/[（(【\[［]/.test(name), '@name 不应包含括号内容：' + name);
+    assert.ok(!/[）)】\]］]/.test(name), '@name 不应包含括号内容：' + name);
+});
+
 test('@version 使用 x.y[.z] 格式', () => {
     assert.ok(/^\d+\.\d+(\.\d+)?$/.test(metaValue(readMeta(), 'version')), '@version 格式不正确');
 });
