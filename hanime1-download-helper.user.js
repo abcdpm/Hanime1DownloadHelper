@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取（最高画质 · 批量下载）
 // @namespace    http://tampermonkey.net/
-// @version      4.0
+// @version      4.1
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @match        https://hanime1.me/*
@@ -25,6 +25,7 @@
         subDir: '',                 // 保存子目录（仅“浏览器 API”下载模式生效，留空=默认下载目录）
         maxQuality: 0,              // 画质上限，0=不限制；1080=最高只下 1080p
         retry: 1,                   // 失败自动重试次数（重试会强制重新解析直链）
+        titleSource: 'title',       // 文件名标题来源：title=<title> / og=og:title / h3=#shareBtn-title
         cacheTTL: 10 * 60 * 1000,   // 直链缓存时长（直链签名约 24 小时过期）
         requestGap: [400, 900],     // 列表页解析请求间隔（毫秒，随机取值，避免限流）
         historyLimit: 2000,         // localStorage 中最多保留的已下载记录条数
@@ -183,17 +184,24 @@
     }
 
     /**
-     * 从多个标题候选里挑“最完整”的那个。
-     * 站点的 #shareBtn-title 有时会漏掉 [品牌] 前缀，而 og:title / <title> 是完整标题，
-     * 因此取最长者，保证文件名与页面标题一致。
+     * 按设置的来源挑选标题，缺省时按“title → og → h3”的顺序回退。
+     * @param {{title?:string, og?:string, h3?:string}} candidates
+     * @param {string} source 'title'（默认，<title>）| 'og'（og:title）| 'h3'（#shareBtn-title）
      */
-    function pickLongestTitle(candidates) {
-        var best = '';
-        (candidates || []).forEach(function (item) {
-            var text = String(item == null ? '' : item).trim();
-            if (text.length > best.length) best = text;
-        });
-        return best;
+    function pickTitle(candidates, source) {
+        var map = candidates || {};
+        var fallback = {
+            title: ['title', 'og', 'h3'],
+            og: ['og', 'title', 'h3'],
+            h3: ['h3', 'og', 'title'],
+        };
+        var order = fallback[source] || fallback.title;
+
+        for (var i = 0; i < order.length; i++) {
+            var value = String(map[order[i]] == null ? '' : map[order[i]]).trim();
+            if (value) return value;
+        }
+        return '';
     }
 
     /** 进度百分比文本；非确定长度进度返回空串，超过 100% 时封顶 */
@@ -223,6 +231,10 @@
             if (isNaN(n)) n = fallback;
             return Math.min(max, Math.max(min, n));
         }
+        function oneOf(value, allowed, fallback) {
+            var text = String(value == null ? fallback : value);
+            return allowed.indexOf(text) === -1 ? fallback : text;
+        }
 
         return {
             concurrency: int(src.concurrency, base.concurrency, 1, 16),
@@ -234,6 +246,7 @@
                 .trim(),
             maxQuality: int(src.maxQuality, base.maxQuality, 0, 4320),
             retry: int(src.retry, base.retry, 0, 5),
+            titleSource: oneOf(src.titleSource, ['title', 'og', 'h3'], base.titleSource || 'title'),
         };
     }
 
@@ -833,25 +846,21 @@
 
 
     /* =====================================================================
-     * 六、标题提取：优先用含品牌前缀的「完整标题」
-     * 站点 #shareBtn-title 有时漏掉 [品牌] 前缀，而 og:title / <title> 是完整标题，
-     * 因此取三者中最长的那个（例：[HAL EN] [触手][Tentacle]…）。
+     * 六、标题提取：来源可在设置中配置（默认 <title>，可切 og:title / #shareBtn-title）
      * ===================================================================== */
-    function pageTitleCandidates() {
-        var list = [];
+    function collectTitleParts() {
         var og = document.querySelector('meta[property="og:title"]');
-        if (og) list.push(stripSiteSuffix(og.getAttribute('content')));
-
         var heading = document.querySelector('#shareBtn-title') ||
             document.querySelector('.mobile-padding h3');
-        if (heading) list.push(heading.textContent.trim());
-
-        list.push(stripSiteSuffix(document.title));
-        return list.filter(function (text) { return !!text; });
+        return {
+            title: stripSiteSuffix(document.title),
+            og: og ? stripSiteSuffix(og.getAttribute('content')) : '',
+            h3: heading ? heading.textContent.trim() : '',
+        };
     }
 
     function getVideoTitle() {
-        return pickLongestTitle(pageTitleCandidates()) || 'Hanime1_Video';
+        return pickTitle(collectTitleParts(), getSettings().titleSource) || 'Hanime1_Video';
     }
 
     /* =====================================================================
@@ -1316,6 +1325,14 @@
             '<input id="gm-set-subdir" type="text" name="subDir" placeholder="留空 = 默认下载目录" value="' + escapeAttr(s.subDir) + '"></div>' +
             '<div class="gm-dl-hint">子目录仅在 Tampermonkey「浏览器 API」下载模式下生效，' +
             '例如填 <code>Hanime1</code> 会保存到 &lt;下载目录&gt;/Hanime1/。</div>' +
+            '<div class="gm-dl-field"><label for="gm-set-title">标题来源</label>' +
+            '<select id="gm-set-title" name="titleSource">' +
+            '<option value="title">&lt;title&gt;（默认）</option>' +
+            '<option value="og">og:title</option>' +
+            '<option value="h3">#shareBtn-title</option>' +
+            '</select></div>' +
+            '<div class="gm-dl-hint">标题来源决定文件名：站点的 #shareBtn-title 有时会漏掉 [品牌] 前缀，' +
+            '默认用 &lt;title&gt; 可拿到完整标题。</div>' +
             '<div class="gm-dl-field"><label for="gm-set-quality">画质上限</label>' +
             '<select id="gm-set-quality" name="maxQuality">' +
             '<option value="0">不限制（最高画质）</option>' +
@@ -1337,6 +1354,7 @@
 
         mask.querySelector('[name="saveAs"]').value = s.saveAs ? '1' : '0';
         mask.querySelector('[name="maxQuality"]').value = String(s.maxQuality);
+        mask.querySelector('[name="titleSource"]').value = s.titleSource;
 
         function close() { mask.remove(); }
 
@@ -1363,6 +1381,7 @@
                 subDir: mask.querySelector('[name="subDir"]').value,
                 maxQuality: mask.querySelector('[name="maxQuality"]').value,
                 retry: mask.querySelector('[name="retry"]').value,
+                titleSource: mask.querySelector('[name="titleSource"]').value,
             });
             close();
             toast('设置已保存：同时 ' + next.concurrency + ' 个 · 间隔 ' + next.startGapSec + 's');

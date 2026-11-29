@@ -723,11 +723,14 @@ async function run() {
         page.document.querySelector('[data-act="settings"]').click();
         const modal = page.document.querySelector('.gm-dl-modal');
         assert.ok(modal, '未打开设置面板');
+        assert.strictEqual(modal.querySelector('[name="titleSource"]').value, 'title', '标题来源默认应为 <title>');
+        assert.strictEqual(modal.querySelectorAll('[name="titleSource"] option').length, 3);
 
         modal.querySelector('[name="concurrency"]').value = '3';
         modal.querySelector('[name="startGapSec"]').value = '2';
         modal.querySelector('[name="subDir"]').value = 'Hanime1';
         modal.querySelector('[name="saveAs"]').value = '1';
+        modal.querySelector('[name="titleSource"]').value = 'og';
         modal.querySelector('.gm-dl-save').click();
 
         assert.strictEqual(page.document.querySelector('.gm-dl-modal'), null, '保存后应关闭面板');
@@ -736,9 +739,67 @@ async function run() {
         assert.strictEqual(saved.startGapSec, 2);
         assert.strictEqual(saved.subDir, 'Hanime1');
         assert.strictEqual(saved.saveAs, true);
+        assert.strictEqual(saved.titleSource, 'og');
 
         page.document.querySelector('[data-act="settings"]').click();
         assert.strictEqual(page.document.querySelector('[name="concurrency"]').value, '3', '再次打开应回显');
+        assert.strictEqual(page.document.querySelector('[name="titleSource"]').value, 'og', '标题来源应回显');
+        page.window.close();
+    });
+
+    await test('默认用 <title> 作为文件名（含品牌前缀）', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002);
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+        );
+        page.window.close();
+    });
+
+    await test('设置 titleSource=og 时改用 og:title', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'og' }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+        );
+        page.window.close();
+    });
+
+    await test('设置 titleSource=h3 时改用 #shareBtn-title', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'h3' }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleMaker] サンプル作品 B (Animation_Ver.2) 第1話 [2160p].mp4'
+        );
+        page.window.close();
+    });
+
+    await test('标题来源配置对下载页同样生效', async () => {
+        const page = createPage('download-100002.html', DOWNLOAD_100002, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'h3' }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-best-bar .gm-direct-link'));
+        await flush();
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+        );
         page.window.close();
     });
 

@@ -23,7 +23,7 @@
 | 文件 | 对应真实页面 | 关键结构 |
 |---|---|---|
 | `watch-100001.html` | `/watch?v=…`（最高 1080p） | `#player` 内 3 个 `<source>`，顺序为 720→480→1080（故意不做降序） |
-| `watch-100002.html` | `/watch?v=…`（最高 2160p + 变体） | 4 个 `<source>`；`.variation-switcher-bar` 提供「版本 A / 版本 B」 |
+| `watch-100002.html` | `/watch?v=…`（最高 2160p + 变体） | 4 个 `<source>`；`.variation-switcher-bar` 提供「版本 A / 版本 B」；`<title>` / `og:title` / `#shareBtn-title` 三者**互不相同**（分别带/不带品牌前缀与集数），用于测试「标题来源」配置 |
 | `download-100001.html` | `/download?v=…`（单版本） | 1 张 `.download-table`，3 行（1080/720/480） |
 | `download-100002.html` | `/download?v=…`（多版本） | 2 张 `.download-table`：主版本 + `-v1-` 变体，各 4 行 |
 | `search-latest-release.html` | `/search?sort=最新上市` | 8 张 `.video-item-container`，其中 2 张为广告外链 |

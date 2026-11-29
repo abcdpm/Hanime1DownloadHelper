@@ -34,7 +34,7 @@ function loadParsers() {
             isUrlFresh: isUrlFresh,
             extractVideoId: extractVideoId,
             stripSiteSuffix: stripSiteSuffix,
-            pickLongestTitle: pickLongestTitle,
+            pickTitle: pickTitle,
             formatPercent: formatPercent,
             progressValue: progressValue,
             normalizeSettings: normalizeSettings,
@@ -317,13 +317,22 @@ test('formatPercent 处理未知总长与超界进度', () => {
 /* ------------------------------------------------------------------ */
 console.log('\n[7] 标题选择 / 设置 / 下载记录');
 
-test('多标题候选里取最完整的一个（品牌前缀）', () => {
-    assert.strictEqual(
-        P.pickLongestTitle(['[SampleMaker] 作品 B', '[SampleBrand] [SampleMaker] 作品 B', '']),
-        '[SampleBrand] [SampleMaker] 作品 B'
-    );
-    assert.strictEqual(P.pickLongestTitle([]), '');
-    assert.strictEqual(P.pickLongestTitle(null), '');
+test('按设置的来源取标题，未知来源回退到 <title>', () => {
+    const parts = { title: '<title> 标题', og: 'OG 标题', h3: 'H3 标题' };
+    assert.strictEqual(P.pickTitle(parts, 'title'), '<title> 标题');
+    assert.strictEqual(P.pickTitle(parts, 'og'), 'OG 标题');
+    assert.strictEqual(P.pickTitle(parts, 'h3'), 'H3 标题');
+    assert.strictEqual(P.pickTitle(parts, 'unknown'), '<title> 标题');
+    assert.strictEqual(P.pickTitle(parts), '<title> 标题');
+});
+
+test('来源为空时按 title→og→h3 顺序回退', () => {
+    assert.strictEqual(P.pickTitle({ title: '', og: 'OG', h3: 'H3' }, 'title'), 'OG');
+    assert.strictEqual(P.pickTitle({ title: '', og: '', h3: 'H3' }, 'title'), 'H3');
+    assert.strictEqual(P.pickTitle({ title: 'T', og: '', h3: 'H3' }, 'og'), 'T');
+    assert.strictEqual(P.pickTitle({ title: 'T', og: 'OG', h3: '  ' }, 'h3'), 'OG');
+    assert.strictEqual(P.pickTitle({}, 'title'), '');
+    assert.strictEqual(P.pickTitle(null, 'title'), '');
 });
 
 test('normalizeSettings 使用默认值并做范围校正', () => {
@@ -334,6 +343,7 @@ test('normalizeSettings 使用默认值并做范围校正', () => {
     assert.strictEqual(filled.startGapSec, 1.5);
     assert.strictEqual(filled.saveAs, false);
     assert.strictEqual(filled.subDir, '');
+    assert.strictEqual(filled.titleSource, 'title');
 
     const clamped = P.normalizeSettings({ concurrency: 99, startGapSec: -3, retry: 'x', subDir: '/Hanime1/' }, defaults);
     assert.strictEqual(clamped.concurrency, 16);
@@ -346,6 +356,12 @@ test('normalizeSettings 使用默认值并做范围校正', () => {
     assert.strictEqual(parsed.startGapSec, 0.5);
     assert.strictEqual(parsed.saveAs, true);
     assert.strictEqual(parsed.maxQuality, 1080);
+
+    // 标题来源白名单
+    assert.strictEqual(P.normalizeSettings({ titleSource: 'og' }, defaults).titleSource, 'og');
+    assert.strictEqual(P.normalizeSettings({ titleSource: 'h3' }, defaults).titleSource, 'h3');
+    assert.strictEqual(P.normalizeSettings({ titleSource: 'title' }, defaults).titleSource, 'title');
+    assert.strictEqual(P.normalizeSettings({ titleSource: 'nope' }, defaults).titleSource, 'title', '非法值应回退默认');
 });
 
 test('addHistoryEntry 去重，重复下载更新为最新记录', () => {
