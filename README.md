@@ -69,11 +69,10 @@ npm test
 | `tests/parser.test.js` | 42 | 下载页/播放页直链解析、最高画质选择、版本变体、直链过期判断、文件名与标题清洗、URL 边界（重复/实体编码/m3u8/空值）、元数据校验 |
 | `tests/dom.test.js` | 30 | 三个页面的按钮注入与位置、点击下载地址与文件名、进度回写、失败/取消、直链过期重解析、重试、队列串行与出队、MutationObserver 懒加载、重复注入幂等、无 `GM_download` 兜底 |
 
-测试基于 `Sample/` 里保存的真实页面快照：`watch?v=408470`、`watch?v=409491`、`download?v=408470`、
-`download?v=409491`、`search?sort=最新上市`、`search?sort=最新上傳`、首页。
-
-> 注意：这些快照是回归测试的基准数据，缺失时测试会明确报错提示；
-> 而当前 `.gitignore` 里忽略了 `Sample/`，提交仓库时请确保样本一并提供。
+测试基于 `tests/fixtures/` 下**脱敏后的固定样本**（**不依赖** `Sample/` 目录）：
+`watch-100001/100002`、`download-100001/100002`、`search-latest-release/upload`、`home`。
+样本的来源与脱敏规则（视频 ID、标题、直链域名、签名、广告外链均已替换）见
+[`tests/fixtures/README.md`](tests/fixtures/README.md)。
 
 ## 许可
 

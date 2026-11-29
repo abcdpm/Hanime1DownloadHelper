@@ -3,7 +3,7 @@
  * 用法：node tests/parser.test.js
  *
  * 说明：直接从 hanime1-download-helper.user.js 的 GM-TEST 区块抽取纯函数，
- * 再用 Sample/ 里保存的真实页面做断言，保证“测试的代码 == 上线的代码”。
+ * 再用 tests/fixtures 里脱敏后的固定样本做断言，保证“测试的代码 == 上线的代码”。
  */
 'use strict';
 
@@ -14,7 +14,7 @@ const assert = require('assert');
 const ROOT = path.resolve(__dirname, '..');
 const SCRIPT_PATH = path.join(ROOT, 'hanime1-download-helper.user.js');
 
-const { readSample } = require('./helpers/fixtures');
+const { readFixture } = require('./helpers/fixtures');
 
 function loadParsers() {
     const source = fs.readFileSync(SCRIPT_PATH, 'utf8');
@@ -59,40 +59,40 @@ function test(name, fn) {
 /* ------------------------------------------------------------------ */
 console.log('\n[1] 直链解析：下载页');
 
-const download408470 = P.parseCandidatesFromHtml(readSample('download?v=408470.html'));
-const download409491 = P.parseCandidatesFromHtml(readSample('download?v=409491.html'));
+const download100001 = P.parseCandidatesFromHtml(readFixture('download-100001.html'));
+const download100002 = P.parseCandidatesFromHtml(readFixture('download-100002.html'));
 
-test('408470 解析出 3 个画质', () => {
-    assert.deepStrictEqual(download408470.map((c) => c.quality).sort((a, b) => a - b), [480, 720, 1080]);
+test('100001 解析出 3 个画质', () => {
+    assert.deepStrictEqual(download100001.map((c) => c.quality).sort((a, b) => a - b), [480, 720, 1080]);
 });
 
-test('408470 最高画质为 1080p（主版本）', () => {
-    const best = P.pickBest(download408470);
+test('100001 最高画质为 1080p（主版本）', () => {
+    const best = P.pickBest(download100001);
     assert.strictEqual(best.quality, 1080);
     assert.strictEqual(best.variant, 'main');
     assert.ok(/-1080p\.mp4/.test(best.url), best.url);
 });
 
-test('409491 同时存在主版本与 v1 变体', () => {
-    const variants = new Set(download409491.map((c) => c.variant));
+test('100002 同时存在主版本与 v1 变体', () => {
+    const variants = new Set(download100002.map((c) => c.variant));
     assert.ok(variants.has('main'));
     assert.ok(variants.has('v1'));
 });
 
-test('409491 最高画质为 2160p，且不会误取 v1 变体', () => {
-    const best = P.pickBest(download409491);
+test('100002 最高画质为 2160p，且不会误取 v1 变体', () => {
+    const best = P.pickBest(download100002);
     assert.strictEqual(best.quality, 2160);
     assert.strictEqual(best.variant, 'main');
-    assert.ok(/\/409491-2160p\.mp4/.test(best.url), best.url);
+    assert.ok(/\/100002-2160p\.mp4/.test(best.url), best.url);
 });
 
-test('maxQuality=1080 时 409491 封顶到 1080p', () => {
-    const best = P.pickBest(download409491, { maxQuality: 1080 });
+test('maxQuality=1080 时 100002 封顶到 1080p', () => {
+    const best = P.pickBest(download100002, { maxQuality: 1080 });
     assert.strictEqual(best.quality, 1080);
 });
 
 test('preferMain=false 时允许选择任意变体', () => {
-    const onlyVariants = download409491.filter((c) => c.variant === 'v1');
+    const onlyVariants = download100002.filter((c) => c.variant === 'v1');
     const best = P.pickBest(onlyVariants, { preferMain: false });
     assert.strictEqual(best.variant, 'v1');
     assert.strictEqual(best.quality, 2160);
@@ -101,39 +101,39 @@ test('preferMain=false 时允许选择任意变体', () => {
 /* ------------------------------------------------------------------ */
 console.log('\n[2] 直链解析：播放页 <source>');
 
-const watch408470 = P.parseCandidatesFromHtml(readSample('watch?v=408470.html'));
-const watch409491 = P.parseCandidatesFromHtml(readSample('watch?v=409491.html'));
+const watch100001 = P.parseCandidatesFromHtml(readFixture('watch-100001.html'));
+const watch100002 = P.parseCandidatesFromHtml(readFixture('watch-100002.html'));
 
-test('播放页 408470 画质集合为 720/480/1080', () => {
-    assert.deepStrictEqual(watch408470.map((c) => c.quality).sort((a, b) => a - b), [480, 720, 1080]);
+test('播放页 100001 画质集合为 720/480/1080', () => {
+    assert.deepStrictEqual(watch100001.map((c) => c.quality).sort((a, b) => a - b), [480, 720, 1080]);
 });
 
 test('播放页 <source> 顺序是 720→480→1080（不是从高到低）', () => {
-    assert.strictEqual(watch408470[0].quality, 720);
-    assert.strictEqual(watch408470[1].quality, 480);
+    assert.strictEqual(watch100001[0].quality, 720);
+    assert.strictEqual(watch100001[1].quality, 480);
 });
 
-test('播放页 408470 最高画质取 1080p（不能拿第一个 source）', () => {
-    assert.strictEqual(P.pickBest(watch408470).quality, 1080);
+test('播放页 100001 最高画质取 1080p（不能拿第一个 source）', () => {
+    assert.strictEqual(P.pickBest(watch100001).quality, 1080);
 });
 
-test('播放页 409491 最高画质取 2160p', () => {
-    assert.strictEqual(P.pickBest(watch409491).quality, 2160);
+test('播放页 100002 最高画质取 2160p', () => {
+    assert.strictEqual(P.pickBest(watch100002).quality, 2160);
 });
 
 test('下载页与播放页给出的最高画质一致', () => {
-    assert.strictEqual(P.pickBest(download408470).quality, P.pickBest(watch408470).quality);
-    assert.strictEqual(P.pickBest(download409491).quality, P.pickBest(watch409491).quality);
+    assert.strictEqual(P.pickBest(download100001).quality, P.pickBest(watch100001).quality);
+    assert.strictEqual(P.pickBest(download100002).quality, P.pickBest(watch100002).quality);
 });
 
 test('搜索页没有任何直链，必须按 ID 逐条解析', () => {
-    assert.strictEqual(P.parseCandidatesFromHtml(readSample('search?sort=最新上市.html')).length, 0);
-    assert.strictEqual(P.parseCandidatesFromHtml(readSample('search?sort=最新上傳.html')).length, 0);
+    assert.strictEqual(P.parseCandidatesFromHtml(readFixture('search-latest-release.html')).length, 0);
+    assert.strictEqual(P.parseCandidatesFromHtml(readFixture('search-latest-upload.html')).length, 0);
 });
 
 test('<source> 属性顺序颠倒 / 只有 data-src 时也能解析', () => {
     const html = '<video id="player"><source size="1080" type="video/mp4" ' +
-        'data-src="https://vdownload.hembed.com/1-1080p.mp4?secure=x==,1796007660"></video>';
+        'data-src="https://vdownload.example.invalid/1-1080p.mp4?secure=x==,1796007660"></video>';
     const list = P.parseCandidatesFromHtml(html);
     assert.strictEqual(list.length, 1);
     assert.strictEqual(list[0].quality, 1080);
@@ -143,19 +143,19 @@ test('<source> 属性顺序颠倒 / 只有 data-src 时也能解析', () => {
 console.log('\n[3] 直链元信息');
 
 test('解析画质 / 版本 / 过期时间', () => {
-    const c = P.toCandidate('https://vdownload.hembed.com/409491-v1-2160p.mp4?secure=nrt71q==,1796007660');
+    const c = P.toCandidate('https://vdownload.example.invalid/100002-v1-2160p.mp4?secure=nrt71q==,1796007660');
     assert.strictEqual(c.quality, 2160);
     assert.strictEqual(c.variant, 'v1');
     assert.strictEqual(c.expiresAt, 1796007660000);
 });
 
 test('过期约 24 小时的直链在样本时间点仍是新鲜的', () => {
-    const c = P.toCandidate('https://vdownload.hembed.com/408470-1080p.mp4?secure=uVu==,1796007660');
+    const c = P.toCandidate('https://vdownload.example.invalid/100001-1080p.mp4?secure=uVu==,1796007660');
     assert.strictEqual(P.isUrlFresh(c, Date.UTC(2026, 10, 29, 15, 0, 0)), true);
 });
 
 test('已过期的直链判定为不新鲜', () => {
-    const c = P.toCandidate('https://vdownload.hembed.com/408470-1080p.mp4?secure=uVu==,1796007660');
+    const c = P.toCandidate('https://vdownload.example.invalid/100001-1080p.mp4?secure=uVu==,1796007660');
     assert.strictEqual(P.isUrlFresh(c, Date.UTC(2026, 11, 1, 0, 0, 0)), false);
 });
 
@@ -164,8 +164,8 @@ test('无签名直链默认视为新鲜', () => {
 });
 
 test('从各种链接中提取视频 ID', () => {
-    assert.strictEqual(P.extractVideoId('https://hanime1.me/watch?v=408470'), '408470');
-    assert.strictEqual(P.extractVideoId('/download?v=409491'), '409491');
+    assert.strictEqual(P.extractVideoId('https://hanime1.me/watch?v=100001'), '100001');
+    assert.strictEqual(P.extractVideoId('/download?v=100002'), '100002');
     assert.strictEqual(P.extractVideoId('?v=123'), '123');
     assert.strictEqual(P.extractVideoId('https://hanime1.me/search?sort=x'), '');
 });
@@ -174,12 +174,12 @@ test('从各种链接中提取视频 ID', () => {
 console.log('\n[4] 文件名与标题');
 
 test('文件名带画质标记', () => {
-    const c = P.toCandidate('https://vdownload.hembed.com/408470-1080p.mp4');
+    const c = P.toCandidate('https://vdownload.example.invalid/100001-1080p.mp4');
     assert.strictEqual(P.buildFileName('测试视频', c), '测试视频 [1080p].mp4');
 });
 
 test('变体文件名带变体前缀', () => {
-    const c = P.toCandidate('https://vdownload.hembed.com/409491-v1-2160p.mp4');
+    const c = P.toCandidate('https://vdownload.example.invalid/100002-v1-2160p.mp4');
     assert.strictEqual(P.buildFileName('测试视频', c), '测试视频 [v1-2160p].mp4');
 });
 
@@ -194,16 +194,16 @@ test('超长标题被截断到 120 字符以内', () => {
 });
 
 test('清理下载页标题后缀', () => {
-    const title = P.stripSiteSuffix('下載 [だぶりゅーP] テスト \u2661 - H動漫/裏番/線上看 - Hanime1.me');
-    assert.strictEqual(title, '[だぶりゅーP] テスト \u2661');
+    const title = P.stripSiteSuffix('下載 [SampleMaker] サンプル作品 A \u2661 - H動漫/裏番/線上看 - Hanime1.me');
+    assert.strictEqual(title, '[SampleMaker] サンプル作品 A \u2661');
 });
 
 test('清理播放页标题后缀', () => {
-    assert.strictEqual(P.stripSiteSuffix('テスト - Hanime1.me'), 'テスト');
+    assert.strictEqual(P.stripSiteSuffix('サンプル作品 A - Hanime1.me'), 'サンプル作品 A');
 });
 
 test('不误伤标题中间的正常连字符', () => {
-    assert.strictEqual(P.stripSiteSuffix('A-B テスト'), 'A-B テスト');
+    assert.strictEqual(P.stripSiteSuffix('A-B サンプル作品 A'), 'A-B サンプル作品 A');
 });
 
 /* ------------------------------------------------------------------ */
@@ -224,40 +224,40 @@ test('声明 GM_download 与 @connect', () => {
 console.log('\n[6] 边界与防御性用例');
 
 test('重复直链只保留一份', () => {
-    const url = 'https://vdownload.hembed.com/1-720p.mp4?secure=x==,1796007660';
+    const url = 'https://vdownload.example.invalid/1-720p.mp4?secure=x==,1796007660';
     const html = '<a data-url="' + url + '"></a><source src="' + url + '" size="720">';
     assert.strictEqual(P.parseCandidatesFromHtml(html).length, 1);
 });
 
 test('无法识别画质的地址被忽略', () => {
     const list = P.parseCandidatesFromHtml(
-        '<a data-url="https://vdownload.hembed.com/1.mp4"></a>' +
+        '<a data-url="https://vdownload.example.invalid/1.mp4"></a>' +
         '<a data-url=""></a>' +
-        '<a data-url="https://vdownload.hembed.com/image/x.jpg"></a>'
+        '<a data-url="https://vdownload.example.invalid/image/x.jpg"></a>'
     );
     assert.strictEqual(list.length, 0);
 });
 
 test('m3u8 直链同样能识别画质', () => {
-    const c = P.toCandidate('https://vdownload.hembed.com/1-1080p.m3u8?secure=x==,1796007660');
+    const c = P.toCandidate('https://vdownload.example.invalid/1-1080p.m3u8?secure=x==,1796007660');
     assert.strictEqual(c.quality, 1080);
 });
 
 test('HTML 实体 &amp; 会被还原', () => {
     const list = P.parseCandidatesFromHtml(
-        '<a data-url="https://vdownload.hembed.com/1-720p.mp4?secure=x==,1796007660&amp;foo=1"></a>'
+        '<a data-url="https://vdownload.example.invalid/1-720p.mp4?secure=x==,1796007660&amp;foo=1"></a>'
     );
     assert.strictEqual(list.length, 1);
     assert.ok(list[0].url.indexOf('&foo=1') > 0, list[0].url);
 });
 
 test('URL 编码的逗号 %2C 也能解析过期时间', () => {
-    const c = P.toCandidate('https://vdownload.hembed.com/1-720p.mp4?secure=x==%2C1796007660');
+    const c = P.toCandidate('https://vdownload.example.invalid/1-720p.mp4?secure=x==%2C1796007660');
     assert.strictEqual(c.expiresAt, 1796007660000);
 });
 
 test('没有 secure 参数时过期时间为 0（视为长期有效）', () => {
-    assert.strictEqual(P.toCandidate('https://vdownload.hembed.com/1-720p.mp4').expiresAt, 0);
+    assert.strictEqual(P.toCandidate('https://vdownload.example.invalid/1-720p.mp4').expiresAt, 0);
 });
 
 test('pickBest 空输入返回 null', () => {
@@ -287,11 +287,11 @@ test('过期判断的 60 秒余量边界', () => {
 
 test('extractVideoId 能处理多参数与 hash', () => {
     assert.strictEqual(P.extractVideoId('?page=2&v=42#top'), '42');
-    assert.strictEqual(P.extractVideoId('https://hanime1.me/watch?v=408470&t=1'), '408470');
+    assert.strictEqual(P.extractVideoId('https://hanime1.me/watch?v=100001&t=1'), '100001');
 });
 
 test('文件名保留中文与表情，去掉首部点号', () => {
-    assert.strictEqual(P.sanitizeFilename('../テスト 🎬'), '_テスト 🎬');
+    assert.strictEqual(P.sanitizeFilename('../サンプル作品 A 🎬'), '_サンプル作品 A 🎬');
 });
 
 test('buildFileName 对空 candidate 有兜底', () => {
@@ -299,7 +299,7 @@ test('buildFileName 对空 candidate 有兜底', () => {
 });
 
 test('标题清理只去掉开头的“下载”，不吞正文', () => {
-    assert.strictEqual(P.stripSiteSuffix('下載 前綴 テスト'), '前綴 テスト');
+    assert.strictEqual(P.stripSiteSuffix('下載 前綴 サンプル作品 A'), '前綴 サンプル作品 A');
 });
 
 test('formatPercent 处理未知总长与超界进度', () => {
