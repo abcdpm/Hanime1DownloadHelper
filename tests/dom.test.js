@@ -33,6 +33,7 @@ function loadPatchedScript(retry) {
     const patched = source
         .replace('requestGap: [400, 900],', 'requestGap: [0, 0],')
         .replace('startGapSec: 1.5,', 'startGapSec: 0,')
+        .replace('var LOCK_VERIFY_MS = 60;', 'var LOCK_VERIFY_MS = 0;')
         .replace('retry: 1,', 'retry: ' + retry + ',');
     assert.notStrictEqual(patched, source, '未能替换 CONFIG 中的 requestGap/retry');
     return patched;
@@ -146,6 +147,7 @@ function test(name, fn) {
 async function run() {
     const WATCH_100001 = 'https://hanime1.me/watch?v=100001';
     const WATCH_100002 = 'https://hanime1.me/watch?v=100002';
+    const WATCH_100499 = 'https://hanime1.me/watch?v=100499';
     const DOWNLOAD_100001 = 'https://hanime1.me/download?v=100001';
     const DOWNLOAD_100002 = 'https://hanime1.me/download?v=100002';
     const SEARCH_URL = 'https://hanime1.me/search?sort=%E6%9C%80%E6%96%B0%E4%B8%8A%E5%B8%82';
@@ -825,6 +827,127 @@ async function run() {
         click(page.window, page.document.querySelector('.gm-watch-btn'));
         await flush();
         assert.strictEqual(page.downloads[0].saveAs, true);
+        page.window.close();
+    });
+
+    /* ---------------------------------------------------------------- */
+    console.log('\n[10] 标题补全 / 多标签页协作');
+
+    function dispatchStorage(window, key, newValue) {
+        let event;
+        try {
+            event = new window.StorageEvent('storage', { key: key, newValue: newValue });
+        } catch (err) {
+            event = new window.Event('storage');
+            event.key = key;
+            event.newValue = newValue;
+        }
+        window.dispatchEvent(event);
+    }
+
+    await test('409499 场景：标题缺作者时补 [lmsk]，且不追加质量标签', async () => {
+        const page = createPage('watch-100499.html', WATCH_100499);
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+
+        assert.ok(/\/100499-2160p\.mp4/.test(page.downloads[0].url), page.downloads[0].url);
+        assert.strictEqual(page.downloads[0].name, '[lmsk] Claret&Promeia01 1440p.mp4');
+        page.window.close();
+    });
+
+    await test('标题已含作者时不会重复加前缀', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002);
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+        );
+        page.window.close();
+    });
+
+    await test('其他标签页正在下载同一视频时会跳过', async () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem('hanime1-dl:lock:100101', JSON.stringify({
+                    tab: 'other-tab', token: 'other', at: Date.now(),
+                }));
+            },
+        });
+        const btn = page.document.querySelector('.gm-dl-btn');
+        click(page.window, btn);
+
+        await waitFor(() => {
+            const item = page.document.querySelector('.gm-notify-item');
+            return item && item.getAttribute('data-state') === 'skipped';
+        }, '进入跳过状态');
+
+        assert.strictEqual(page.downloads.length, 0, '不应发起下载');
+        assert.ok(/其他标签页正在下载/.test(page.document.querySelector('.gm-notify-status').textContent));
+        assert.strictEqual(btn.getAttribute('data-state'), 'idle');
+        assert.ok(page.window.localStorage.getItem('hanime1-dl:lock:100101'), '不应释放别人的锁');
+        page.window.close();
+    });
+
+    await test('下载会写入跨标签页锁，完成后释放', async () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        const btn = page.document.querySelector('.gm-dl-btn');
+        click(page.window, btn);
+
+        await waitFor(() => page.downloads.length === 1, '开始下载');
+        const lock = JSON.parse(page.window.localStorage.getItem('hanime1-dl:lock:100101') || 'null');
+        assert.ok(lock, '下载期间应持有锁');
+        assert.ok(lock.token, '锁应带 token');
+
+        page.downloads[0].onload();
+        await waitFor(() => btn.getAttribute('data-state') === 'done', '下载完成');
+        await waitFor(() => page.window.localStorage.getItem('hanime1-dl:lock:100101') === null, '完成后应释放锁');
+        page.window.close();
+    });
+
+    await test('下载记录会与其它标签页的记录合并，不互相覆盖', async () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            autoComplete: true,
+            mutate: (doc, win) => {
+                win.localStorage.setItem('hanime1-dl:history:v1', JSON.stringify({
+                    '100199': { title: '其他标签页', fileName: 'other.mp4', quality: 1080, at: 1 },
+                }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-dl-btn'));
+        await waitFor(() => page.document.querySelector('.gm-dl-btn').getAttribute('data-state') === 'done', '下载完成');
+
+        const history = JSON.parse(page.window.localStorage.getItem('hanime1-dl:history:v1'));
+        assert.ok(history['100199'], '不应覆盖其他标签页的记录');
+        assert.ok(history['100101'], '应写入本次记录');
+        page.window.close();
+    });
+
+    await test('其它标签页写入下载记录后，本页卡片自动变灰', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        const card = page.document.querySelector('[data-gm-video="100101"]');
+        assert.ok(!card.classList.contains('gm-dl-downloaded'));
+
+        dispatchStorage(page.window, 'hanime1-dl:history:v1', JSON.stringify({
+            '100101': { title: 'x', fileName: 'x.mp4', quality: 1080, at: 1 },
+        }));
+
+        assert.ok(card.classList.contains('gm-dl-downloaded'), '未同步为已下载');
+        assert.strictEqual(card.querySelector('.gm-dl-badge').textContent, '已下载');
+        page.window.close();
+    });
+
+    await test('其它标签页修改设置后，本页设置面板同步', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        dispatchStorage(page.window, 'hanime1-dl:settings:v1', JSON.stringify({
+            concurrency: 2, startGapSec: 3, titleSource: 'h3',
+        }));
+        page.document.querySelector('[data-act="settings"]').click();
+
+        const modal = page.document.querySelector('.gm-dl-modal');
+        assert.strictEqual(modal.querySelector('[name="concurrency"]').value, '2');
+        assert.strictEqual(modal.querySelector('[name="startGapSec"]').value, '3');
+        assert.strictEqual(modal.querySelector('[name="titleSource"]').value, 'h3');
         page.window.close();
     });
 

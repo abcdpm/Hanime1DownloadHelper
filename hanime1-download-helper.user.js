@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      4.1.2
+// @version      4.2.0
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -37,6 +37,13 @@
 
     var STORAGE_SETTINGS = 'hanime1-dl:settings:v1';
     var STORAGE_HISTORY = 'hanime1-dl:history:v1';
+    var STORAGE_LOCK_PREFIX = 'hanime1-dl:lock:';
+
+    // 多标签页协作：每个标签页一个 ID，用 localStorage 里的短锁避免同一视频被重复下载
+    var TAB_ID = 'tab-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
+    var LOCK_TTL = 45 * 1000;      // 锁有效期（期间会持续续期）
+    var LOCK_RENEW_MS = 15 * 1000; // 续期间隔
+    var LOCK_VERIFY_MS = 60;       // 写锁后回读校验的等待时间，降低竞争概率
 
     /* =====================================================================
      * 一、纯函数层（不依赖页面/网络，可被 tests/parser.test.js 直接抽取运行）
@@ -155,13 +162,46 @@
         return out || 'Hanime1_Video';
     }
 
-    /** 例：标题 [1080p].mp4 / 标题 [v1-2160p].mp4 */
+    /** 例：标题 [1080p].mp4 / 标题 [v1-2160p].mp4 / [lmsk] 标题 1440p.mp4 */
     function buildFileName(title, candidate) {
-        var variantTag = candidate && candidate.variant && candidate.variant !== 'main'
-            ? candidate.variant + '-'
-            : '';
-        var qualityTag = candidate && candidate.quality ? candidate.quality + 'p' : 'video';
-        return sanitizeFilename(title) + ' [' + variantTag + qualityTag + '].mp4';
+        var clean = sanitizeFilename(title);
+        var variant = candidate && candidate.variant && candidate.variant !== 'main' ? candidate.variant : '';
+        var quality = candidate && candidate.quality ? candidate.quality + 'p' : '';
+
+        var tag = '';
+        if (hasResolution(clean)) {
+            // 标题里已经写了分辨率（如 “1440p”），不再追加画质，避免出现 “1440p [2160p]”
+            tag = variant ? ' [' + variant + ']' : '';
+        } else if (variant && quality) {
+            tag = ' [' + variant + '-' + quality + ']';
+        } else if (variant) {
+            tag = ' [' + variant + ']';
+        } else if (quality) {
+            tag = ' [' + quality + ']';
+        } else {
+            tag = ' [video]';
+        }
+
+        return clean + tag + '.mp4';
+    }
+
+    /** 标题里是否已包含分辨率（1080p / 1440P / 2160p / 4K / 8k…） */
+    function hasResolution(text) {
+        var value = String(text == null ? '' : text);
+        return /(?:^|[^0-9a-z])(\d{3,4}p|[48]k)(?![0-9a-z])/i.test(value);
+    }
+
+    /**
+     * 标题缺少作者/品牌前缀时补上 `[artist] `。
+     * 站点把作者放在 #video-artist-name，部分视频标题里不带作者（如 409499），
+     * 而另一些标题本身就带（如 [TDonTran] …），因此已包含时不重复添加。
+     */
+    function mergeArtist(title, artist) {
+        var text = String(title == null ? '' : title).trim();
+        var name = String(artist == null ? '' : artist).trim().replace(/^\[+|\]+$/g, '').trim();
+        if (!text || !name) return text;
+        if (text.toLowerCase().indexOf(name.toLowerCase()) !== -1) return text;
+        return '[' + name + '] ' + text;
     }
 
     /** 直链是否还在有效期内（预留 60 秒余量） */
@@ -304,6 +344,24 @@
         }
     }
 
+    function removeStorage(key) {
+        try {
+            window.localStorage.removeItem(key);
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function parseJson(text, fallback) {
+        try {
+            var value = JSON.parse(text);
+            return value == null ? fallback : value;
+        } catch (err) {
+            return fallback;
+        }
+    }
+
     function getSettings() {
         if (!settingsCache) {
             settingsCache = normalizeSettings(readStorage(STORAGE_SETTINGS, null), CONFIG);
@@ -312,11 +370,10 @@
     }
 
     function saveSettings(patch) {
-        var next = {};
-        var current = getSettings();
-        Object.keys(current).forEach(function (key) { next[key] = current[key]; });
-        Object.keys(patch || {}).forEach(function (key) { next[key] = patch[key]; });
-        settingsCache = normalizeSettings(next, CONFIG);
+        // 先读 localStorage 里的最新值，避免覆盖其他标签页刚改的设置
+        var latest = normalizeSettings(readStorage(STORAGE_SETTINGS, null), CONFIG);
+        Object.keys(patch || {}).forEach(function (key) { latest[key] = patch[key]; });
+        settingsCache = normalizeSettings(latest, CONFIG);
         writeStorage(STORAGE_SETTINGS, settingsCache);
         return settingsCache;
     }
@@ -332,7 +389,9 @@
 
     function markDownloaded(videoId, info) {
         if (!videoId) return;
-        historyCache = addHistoryEntry(getHistory(), videoId, {
+        // 重新读取最新记录，避免覆盖其他标签页刚写入的条目
+        var latest = readStorage(STORAGE_HISTORY, {}) || {};
+        historyCache = addHistoryEntry(latest, videoId, {
             title: (info && info.title) || '',
             fileName: (info && info.fileName) || '',
             quality: (info && info.quality) || 0,
@@ -348,6 +407,78 @@
 
     function historyCount() {
         return Object.keys(getHistory()).length;
+    }
+
+    /* ---- 多标签页：同一视频的短锁 + 变更同步 ---- */
+    function lockKey(videoId) {
+        return STORAGE_LOCK_PREFIX + videoId;
+    }
+
+    /** 尝试获取某视频的下载锁（写后回读校验，降低两个标签页同时拿到锁的概率） */
+    function acquireVideoLock(job) {
+        if (!job.videoId) return Promise.resolve(true);
+        job.lockToken = job.lockToken || (TAB_ID + '-' + Math.random().toString(36).slice(2, 8));
+
+        var key = lockKey(job.videoId);
+        var now = Date.now();
+        var existing = readStorage(key, null);
+        if (existing && existing.tab !== TAB_ID && now - (existing.at || 0) < LOCK_TTL) {
+            return Promise.resolve(false);
+        }
+
+        writeStorage(key, { tab: TAB_ID, token: job.lockToken, at: now });
+
+        return sleep(LOCK_VERIFY_MS).then(function () {
+            var current = readStorage(key, null);
+            return !!(current && current.tab === TAB_ID && current.token === job.lockToken);
+        });
+    }
+
+    function renewVideoLock(job) {
+        if (!job.videoId || !job.lockToken) return;
+        var key = lockKey(job.videoId);
+        var current = readStorage(key, null);
+        if (current && (current.tab !== TAB_ID || current.token !== job.lockToken)) return;
+        writeStorage(key, { tab: TAB_ID, token: job.lockToken, at: Date.now() });
+    }
+
+    function releaseVideoLock(job) {
+        if (!job.videoId || !job.lockToken) return;
+        var key = lockKey(job.videoId);
+        var current = readStorage(key, null);
+        if (current && current.tab === TAB_ID && current.token === job.lockToken) removeStorage(key);
+    }
+
+    function makeSkippedError() {
+        var err = new Error('其他标签页正在下载');
+        err.skipped = true;
+        return err;
+    }
+
+    function refreshDownloadedCards() {
+        var cards = document.querySelectorAll('[' + HISTORY_BTN_ATTR + ']');
+        for (var i = 0; i < cards.length; i++) {
+            setCardDownloaded(cards[i], isDownloaded(cards[i].getAttribute(HISTORY_BTN_ATTR)));
+        }
+        updateDockState();
+    }
+
+    /** 其他标签页改了设置/下载记录时，同步内存缓存与页面 UI */
+    function setupCrossTabSync() {
+        if (typeof window.addEventListener !== 'function') return;
+        if (window.__gmDlCrossTabSync) return;
+        window.__gmDlCrossTabSync = true;
+
+        window.addEventListener('storage', function (event) {
+            if (!event || !event.key) return;
+            if (event.key === STORAGE_HISTORY) {
+                historyCache = parseJson(event.newValue, {});
+                refreshDownloadedCards();
+            } else if (event.key === STORAGE_SETTINGS) {
+                settingsCache = normalizeSettings(parseJson(event.newValue, null), CONFIG);
+                updateDockState();
+            }
+        });
     }
 
     /* =====================================================================
@@ -594,6 +725,10 @@
         item.querySelector('.gm-notify-retry').hidden = state !== 'error';
         item.querySelector('.gm-notify-cancel').hidden = !(state === 'busy' || state === 'downloading');
 
+        if (state === 'skipped') {
+            item.querySelector('.gm-notify-cancel').hidden = true;
+            setTimeout(function () { if (item.parentNode) item.remove(); }, 3000);
+        }
         if (state === 'done') {
             setTimeout(function () { if (item.parentNode) item.remove(); }, 4000);
         }
@@ -710,7 +845,13 @@
         job.state = 'running';
         if (!job.node || !job.node.parentNode) notifyCreate(job);   // 重试时复用原通知条目
         updateDockState();
+
+        // 下载期间持续续期，避免锁过期后被其他标签页抢走
+        var renewTimer = setInterval(function () { renewVideoLock(job); }, LOCK_RENEW_MS);
+
         runJob(job).then(function () {
+            clearInterval(renewTimer);
+            releaseVideoLock(job);
             job.inFlight = false;
             scheduler.active = Math.max(0, scheduler.active - 1);
             updateDockState();
@@ -755,7 +896,7 @@
                     btn.textContent = '\u2b07';
                 }
             }, 4000);
-        } else if (state === 'cancelled') {
+        } else if (state === 'cancelled' || state === 'skipped') {
             btn.setAttribute('data-state', 'idle');
             btn.textContent = '\u2b07';
         } else {
@@ -766,6 +907,14 @@
 
     function attemptJob(job) {
         setJobStage(job, 'busy', '解析中…');
+        return acquireVideoLock(job).then(function (acquired) {
+            if (!acquired) throw makeSkippedError();
+            return downloadOnce(job);
+        });
+    }
+
+    /** 真正执行一次「解析 → 下载」；锁由 attemptJob 获取 */
+    function downloadOnce(job) {
         var ready = job.candidate
             ? Promise.resolve(job.candidate)
             : resolveBestLink(job.videoId, { force: !!job.forceResolve });
@@ -781,6 +930,7 @@
             return gmDownload(candidate, job.fileName, {
                 saveAs: getSettings().saveAs,
                 onprogress: function (progress) {
+                    renewVideoLock(job);
                     var pct = formatPercent(progress);
                     setJobStage(job, 'downloading',
                         (pct ? pct + ' · ' : '') + candidate.quality + 'p',
@@ -812,6 +962,11 @@
         return attemptJob(job).catch(function (err) {
             if (job.cancelled || (err && err.cancelled)) {
                 setJobStage(job, 'cancelled', '已取消');
+                return;
+            }
+            if (err && err.skipped) {
+                // 另一个标签页已经在下载同一个视频，跳过本次
+                setJobStage(job, 'skipped', '其他标签页正在下载');
                 return;
             }
             if ((job.attempts || 0) < getSettings().retry) {
@@ -856,15 +1011,27 @@
         var og = document.querySelector('meta[property="og:title"]');
         var heading = document.querySelector('#shareBtn-title') ||
             document.querySelector('.mobile-padding h3');
+
+        var artistNode = document.querySelector('#video-artist-name');
+        var artist = artistNode ? artistNode.textContent.trim() : '';
+        if (!artist) {
+            var avatar = document.querySelector('#video-user-avatar');
+            var alt = avatar ? avatar.getAttribute('alt') : '';
+            if (alt) artist = alt.trim();
+        }
+
         return {
             title: stripSiteSuffix(document.title),
             og: og ? stripSiteSuffix(og.getAttribute('content')) : '',
             h3: heading ? heading.textContent.trim() : '',
+            artist: artist,
         };
     }
 
     function getVideoTitle() {
-        return pickTitle(collectTitleParts(), getSettings().titleSource) || 'Hanime1_Video';
+        var parts = collectTitleParts();
+        var base = pickTitle(parts, getSettings().titleSource);
+        return mergeArtist(base, parts.artist) || 'Hanime1_Video';
     }
 
     /* =====================================================================
@@ -1397,6 +1564,8 @@
      * 十一、入口：按页面类型分发
      * ===================================================================== */
     function bootstrap() {
+        setupCrossTabSync();
+
         var path = location.pathname;
         if (path === '/watch') {
             injectStyles();

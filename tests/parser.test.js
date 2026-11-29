@@ -35,6 +35,8 @@ function loadParsers() {
             extractVideoId: extractVideoId,
             stripSiteSuffix: stripSiteSuffix,
             pickTitle: pickTitle,
+            hasResolution: hasResolution,
+            mergeArtist: mergeArtist,
             formatPercent: formatPercent,
             progressValue: progressValue,
             normalizeSettings: normalizeSettings,
@@ -185,6 +187,50 @@ test('文件名带画质标记', () => {
 test('变体文件名带变体前缀', () => {
     const c = P.toCandidate('https://vdownload.example.invalid/100002-v1-2160p.mp4');
     assert.strictEqual(P.buildFileName('测试视频', c), '测试视频 [v1-2160p].mp4');
+});
+
+test('标题已含分辨率时不再追加画质标签', () => {
+    const c = P.toCandidate('https://vdownload.example.invalid/100499-2160p.mp4');
+    assert.strictEqual(
+        P.buildFileName('[lmsk] Claret&Promeia01 1440p', c),
+        '[lmsk] Claret&Promeia01 1440p.mp4'
+    );
+});
+
+test('标题已含分辨率时仅保留变体标签', () => {
+    const c = P.toCandidate('https://vdownload.example.invalid/100499-v1-2160p.mp4');
+    assert.strictEqual(
+        P.buildFileName('[lmsk] Claret&Promeia01 1440p', c),
+        '[lmsk] Claret&Promeia01 1440p [v1].mp4'
+    );
+});
+
+test('hasResolution 识别常见分辨率写法', () => {
+    assert.strictEqual(P.hasResolution('Claret&Promeia01 1440p'), true);
+    assert.strictEqual(P.hasResolution('作品 1080P 完整版'), true);
+    assert.strictEqual(P.hasResolution('作品 2160p'), true);
+    assert.strictEqual(P.hasResolution('作品 4K'), true);
+    assert.strictEqual(P.hasResolution('Promeia01'), false);
+    assert.strictEqual(P.hasResolution('第1080話'), false);
+    assert.strictEqual(P.hasResolution(''), false);
+    assert.strictEqual(P.hasResolution(null), false);
+});
+
+test('mergeArtist 在标题缺少作者时补 [作者] 前缀', () => {
+    assert.strictEqual(P.mergeArtist('Claret&Promeia01 1440p', 'lmsk'), '[lmsk] Claret&Promeia01 1440p');
+    assert.strictEqual(P.mergeArtist('[lmsk] Claret&Promeia01 1440p', 'lmsk'), '[lmsk] Claret&Promeia01 1440p');
+});
+
+test('mergeArtist 不重复添加已包含的作者，并处理大小写/方括号', () => {
+    assert.strictEqual(
+        P.mergeArtist('[だぶりゅーP(doubleP)] テスト', 'だぶりゅーP(doubleP)'),
+        '[だぶりゅーP(doubleP)] テスト'
+    );
+    assert.strictEqual(P.mergeArtist('LMSK 作品', 'lmsk'), 'LMSK 作品');
+    assert.strictEqual(P.mergeArtist('作品', '[lmsk]'), '[lmsk] 作品');
+    assert.strictEqual(P.mergeArtist('作品', ''), '作品');
+    assert.strictEqual(P.mergeArtist('', 'lmsk'), '');
+    assert.strictEqual(P.mergeArtist(null, 'lmsk'), '');
 });
 
 test('非法字符被替换，空标题有兜底', () => {

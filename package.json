@@ -1,6 +1,6 @@
 {
   "name": "hanime1-download-helper",
-  "version": "4.1.2",
+  "version": "4.2.0",
   "private": true,
   "description": "Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）",
   "scripts": {
