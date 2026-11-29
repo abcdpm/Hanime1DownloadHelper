@@ -24,7 +24,7 @@
 |---|---|---|
 | `watch-100001.html` | `/watch?v=…`（最高 1080p） | `#player` 内 3 个 `<source>`，顺序为 720→480→1080（故意不做降序）；`#video-artist-name` 为 `SampleMaker`（已含在标题中，验证不重复加前缀） |
 | `watch-100002.html` | `/watch?v=…`（最高 2160p + 变体） | 4 个 `<source>`；`.variation-switcher-bar` 提供「版本 A / 版本 B」；`<title>` / `og:title` / `#shareBtn-title` 三者**互不相同**（分别带/不带品牌前缀与集数），用于测试「标题来源」配置；`#video-artist-name` 为 `SampleMaker`（已含在标题中） |
-| `watch-100499.html` | `/watch?v=…`（409499 场景） | 标题 `Claret&amp;Promeia01 1440p` **不含作者**，作者单独在 `#video-artist-name`（`lmsk`）；最高画质 2160p，用于测试「补作者前缀 + 标题已含分辨率时不再追加画质」 |
+| `watch-100499.html` | `/watch?v=…`（409499 场景） | 与真实页面一致：`#shareBtn-title` / `<title>` / `og:title` **都带** `[lmsk]` 前缀，标题里写的是 `1440p` 而实际最高画质 2160p，用于验证「标题已含分辨率时不再追加画质」与「作者不重复加前缀」 |
 | `download-100001.html` | `/download?v=…`（单版本） | 1 张 `.download-table`，3 行（1080/720/480） |
 | `download-100002.html` | `/download?v=…`（多版本） | 2 张 `.download-table`：主版本 + `-v1-` 变体，各 4 行 |
 | `search-latest-release.html` | `/search?sort=最新上市` | 8 张 `.video-item-container`，其中 2 张为广告外链 |

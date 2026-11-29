@@ -175,7 +175,7 @@ async function run() {
         assert.strictEqual(page.downloads.length, 1, 'GM_download 调用次数不对');
         const call = page.downloads[0];
         assert.ok(/\/100002-2160p\.mp4\?secure=/.test(call.url), '下载地址不是 2160p：' + call.url);
-        assert.strictEqual(call.name, '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4');
+        assert.strictEqual(call.name, '[SampleMaker] サンプル作品 B (Animation_Ver.2) 第1話 [2160p].mp4');
         assert.strictEqual(call.saveAs, false, "默认应后台静默下载（不弹保存框）");
         assert.strictEqual(page.fetched.length, 0, '播放页不应发起网络请求');
         page.window.close();
@@ -206,6 +206,8 @@ async function run() {
         click(page.window, page.document.querySelector('.gm-watch-btn'));
         await flush();
         assert.ok(/-1080p\.mp4/.test(page.downloads[0].url), page.downloads[0].url);
+        // 标题里没有作者时，用 #video-artist-name 补前缀
+        assert.strictEqual(page.downloads[0].name, '[SampleMaker] サンプル作品 A [1080p].mp4');
         page.window.close();
     });
 
@@ -237,7 +239,7 @@ async function run() {
         await flush();
         assert.strictEqual(page.downloads.length, 1);
         assert.ok(/\/100002-2160p\.mp4/.test(page.downloads[0].url), page.downloads[0].url);
-        assert.strictEqual(page.downloads[0].name, '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4');
+        assert.strictEqual(page.downloads[0].name, '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4');
         page.window.close();
     });
 
@@ -725,7 +727,7 @@ async function run() {
         page.document.querySelector('[data-act="settings"]').click();
         const modal = page.document.querySelector('.gm-dl-modal');
         assert.ok(modal, '未打开设置面板');
-        assert.strictEqual(modal.querySelector('[name="titleSource"]').value, 'title', '标题来源默认应为 <title>');
+        assert.strictEqual(modal.querySelector('[name="titleSource"]').value, 'h3', '标题来源默认应为 #shareBtn-title');
         assert.strictEqual(modal.querySelectorAll('[name="titleSource"] option').length, 3);
 
         modal.querySelector('[name="concurrency"]').value = '3';
@@ -749,38 +751,8 @@ async function run() {
         page.window.close();
     });
 
-    await test('默认用 <title> 作为文件名（含品牌前缀）', async () => {
+    await test('默认用 #shareBtn-title 作为文件名', async () => {
         const page = createPage('watch-100002.html', WATCH_100002);
-        click(page.window, page.document.querySelector('.gm-watch-btn'));
-        await flush();
-        assert.strictEqual(
-            page.downloads[0].name,
-            '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
-        );
-        page.window.close();
-    });
-
-    await test('设置 titleSource=og 时改用 og:title', async () => {
-        const page = createPage('watch-100002.html', WATCH_100002, {
-            mutate: (doc, win) => {
-                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'og' }));
-            },
-        });
-        click(page.window, page.document.querySelector('.gm-watch-btn'));
-        await flush();
-        assert.strictEqual(
-            page.downloads[0].name,
-            '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
-        );
-        page.window.close();
-    });
-
-    await test('设置 titleSource=h3 时改用 #shareBtn-title', async () => {
-        const page = createPage('watch-100002.html', WATCH_100002, {
-            mutate: (doc, win) => {
-                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'h3' }));
-            },
-        });
         click(page.window, page.document.querySelector('.gm-watch-btn'));
         await flush();
         assert.strictEqual(
@@ -790,17 +762,87 @@ async function run() {
         page.window.close();
     });
 
+    await test('设置 titleSource=og 时改用 og:title', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'og', __v: 2 }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+        );
+        page.window.close();
+    });
+
+    await test('设置 titleSource=title 时改用 <title>', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'title', __v: 2 }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+        );
+        page.window.close();
+    });
+
     await test('标题来源配置对下载页同样生效', async () => {
         const page = createPage('download-100002.html', DOWNLOAD_100002, {
             mutate: (doc, win) => {
-                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'h3' }));
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'title', __v: 2 }));
             },
         });
         click(page.window, page.document.querySelector('.gm-best-bar .gm-direct-link'));
         await flush();
         assert.strictEqual(
             page.downloads[0].name,
-            '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+            '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+        );
+        page.window.close();
+    });
+
+    await test('旧设置（无 __v）会自动迁移到默认标题来源 h3', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002, {
+            mutate: (doc, win) => {
+                // v4.1 及以前保存的设置：没有 __v，titleSource 为 title
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ concurrency: 4, titleSource: 'title' }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleMaker] サンプル作品 B (Animation_Ver.2) 第1話 [2160p].mp4',
+            '迁移后应使用 #shareBtn-title'
+        );
+
+        const saved = JSON.parse(page.window.localStorage.getItem(SETTINGS_KEY) || '{}');
+        assert.strictEqual(saved.titleSource, 'h3', '迁移后应写回 h3');
+        assert.strictEqual(saved.__v, 2, '应写入设置版本号');
+        assert.strictEqual(saved.concurrency, 4, '其他设置应保留');
+        page.window.close();
+    });
+
+    await test('新版本设置（__v=2）不会被再次迁移', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ titleSource: 'og', __v: 2 }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+
+        assert.strictEqual(
+            page.downloads[0].name,
+            '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4',
+            '已有 __v=2 时应尊重用户选择'
         );
         page.window.close();
     });
@@ -861,7 +903,7 @@ async function run() {
         await flush();
         assert.strictEqual(
             page.downloads[0].name,
-            '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4'
+            '[SampleMaker] サンプル作品 B (Animation_Ver.2) 第1話 [2160p].mp4'
         );
         page.window.close();
     });

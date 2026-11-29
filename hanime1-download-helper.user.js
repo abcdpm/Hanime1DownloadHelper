@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      4.2.0
+// @version      4.2.1
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -29,7 +29,7 @@
         subDir: '',                 // 保存子目录（仅“浏览器 API”下载模式生效，留空=默认下载目录）
         maxQuality: 0,              // 画质上限，0=不限制；1080=最高只下 1080p
         retry: 1,                   // 失败自动重试次数（重试会强制重新解析直链）
-        titleSource: 'title',       // 文件名标题来源：title=<title> / og=og:title / h3=#shareBtn-title
+        titleSource: 'h3',          // 文件名标题来源：h3=#shareBtn-title（默认）/ title=<title> / og=og:title
         cacheTTL: 10 * 60 * 1000,   // 直链缓存时长（直链签名约 24 小时过期）
         requestGap: [400, 900],     // 列表页解析请求间隔（毫秒，随机取值，避免限流）
         historyLimit: 2000,         // localStorage 中最多保留的已下载记录条数
@@ -38,6 +38,7 @@
     var STORAGE_SETTINGS = 'hanime1-dl:settings:v1';
     var STORAGE_HISTORY = 'hanime1-dl:history:v1';
     var STORAGE_LOCK_PREFIX = 'hanime1-dl:lock:';
+    var SETTINGS_VERSION = 2;   // 设置结构版本：v2 起默认标题来源由 <title> 改为 #shareBtn-title
 
     // 多标签页协作：每个标签页一个 ID，用 localStorage 里的短锁避免同一视频被重复下载
     var TAB_ID = 'tab-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
@@ -235,11 +236,11 @@
     function pickTitle(candidates, source) {
         var map = candidates || {};
         var fallback = {
-            title: ['title', 'og', 'h3'],
-            og: ['og', 'title', 'h3'],
-            h3: ['h3', 'og', 'title'],
+            h3: ['h3', 'title', 'og'],
+            title: ['title', 'h3', 'og'],
+            og: ['og', 'h3', 'title'],
         };
-        var order = fallback[source] || fallback.title;
+        var order = fallback[source] || fallback.h3;
 
         for (var i = 0; i < order.length; i++) {
             var value = String(map[order[i]] == null ? '' : map[order[i]]).trim();
@@ -290,7 +291,7 @@
                 .trim(),
             maxQuality: int(src.maxQuality, base.maxQuality, 0, 4320),
             retry: int(src.retry, base.retry, 0, 5),
-            titleSource: oneOf(src.titleSource, ['title', 'og', 'h3'], base.titleSource || 'title'),
+            titleSource: oneOf(src.titleSource, ['title', 'og', 'h3'], base.titleSource || 'h3'),
         };
     }
 
@@ -362,9 +363,24 @@
         }
     }
 
+    function withSettingsVersion(settings) {
+        var out = {};
+        Object.keys(settings || {}).forEach(function (key) { out[key] = settings[key]; });
+        out.__v = SETTINGS_VERSION;
+        return out;
+    }
+
     function getSettings() {
         if (!settingsCache) {
-            settingsCache = normalizeSettings(readStorage(STORAGE_SETTINGS, null), CONFIG);
+            var stored = readStorage(STORAGE_SETTINGS, null);
+            settingsCache = normalizeSettings(stored, CONFIG);
+
+            // 旧版本（无 __v 或 __v < 2）的默认标题来源是 <title>，升级后迁移到新的默认值
+            var version = (stored && stored.__v) || 1;
+            if (stored && version < SETTINGS_VERSION) {
+                settingsCache.titleSource = CONFIG.titleSource;
+                writeStorage(STORAGE_SETTINGS, withSettingsVersion(settingsCache));
+            }
         }
         return settingsCache;
     }
@@ -374,7 +390,7 @@
         var latest = normalizeSettings(readStorage(STORAGE_SETTINGS, null), CONFIG);
         Object.keys(patch || {}).forEach(function (key) { latest[key] = patch[key]; });
         settingsCache = normalizeSettings(latest, CONFIG);
-        writeStorage(STORAGE_SETTINGS, settingsCache);
+        writeStorage(STORAGE_SETTINGS, withSettingsVersion(settingsCache));
         return settingsCache;
     }
 
@@ -1498,12 +1514,12 @@
             '例如填 <code>Hanime1</code> 会保存到 &lt;下载目录&gt;/Hanime1/。</div>' +
             '<div class="gm-dl-field"><label for="gm-set-title">标题来源</label>' +
             '<select id="gm-set-title" name="titleSource">' +
-            '<option value="title">&lt;title&gt;（默认）</option>' +
+            '<option value="h3">#shareBtn-title（默认）</option>' +
+            '<option value="title">&lt;title&gt;</option>' +
             '<option value="og">og:title</option>' +
-            '<option value="h3">#shareBtn-title</option>' +
             '</select></div>' +
-            '<div class="gm-dl-hint">标题来源决定文件名：站点的 #shareBtn-title 有时会漏掉 [品牌] 前缀，' +
-            '默认用 &lt;title&gt; 可拿到完整标题。</div>' +
+            '<div class="gm-dl-hint">标题来源决定文件名：站点页面上显示的 #shareBtn-title 通常最完整（含 [作者] 前缀），' +
+            '&lt;title&gt; / og:title 可能缺少前缀。</div>' +
             '<div class="gm-dl-field"><label for="gm-set-quality">画质上限</label>' +
             '<select id="gm-set-quality" name="maxQuality">' +
             '<option value="0">不限制（最高画质）</option>' +
