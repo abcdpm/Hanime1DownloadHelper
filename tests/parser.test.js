@@ -34,7 +34,11 @@ function loadParsers() {
             isUrlFresh: isUrlFresh,
             extractVideoId: extractVideoId,
             stripSiteSuffix: stripSiteSuffix,
-            formatPercent: formatPercent
+            pickLongestTitle: pickLongestTitle,
+            formatPercent: formatPercent,
+            progressValue: progressValue,
+            normalizeSettings: normalizeSettings,
+            addHistoryEntry: addHistoryEntry
         };
     `)();
 }
@@ -308,6 +312,67 @@ test('formatPercent 处理未知总长与超界进度', () => {
     assert.strictEqual(P.formatPercent({ lengthComputable: true, total: 0, loaded: 1 }), '');
     assert.strictEqual(P.formatPercent({ lengthComputable: true, loaded: 200, total: 100 }), '100%');
     assert.strictEqual(P.formatPercent(null), '');
+});
+
+/* ------------------------------------------------------------------ */
+console.log('\n[7] 标题选择 / 设置 / 下载记录');
+
+test('多标题候选里取最完整的一个（品牌前缀）', () => {
+    assert.strictEqual(
+        P.pickLongestTitle(['[SampleMaker] 作品 B', '[SampleBrand] [SampleMaker] 作品 B', '']),
+        '[SampleBrand] [SampleMaker] 作品 B'
+    );
+    assert.strictEqual(P.pickLongestTitle([]), '');
+    assert.strictEqual(P.pickLongestTitle(null), '');
+});
+
+test('normalizeSettings 使用默认值并做范围校正', () => {
+    const defaults = { concurrency: 6, startGapSec: 1.5, saveAs: false, subDir: '', maxQuality: 0, retry: 1 };
+
+    const filled = P.normalizeSettings(null, defaults);
+    assert.strictEqual(filled.concurrency, 6);
+    assert.strictEqual(filled.startGapSec, 1.5);
+    assert.strictEqual(filled.saveAs, false);
+    assert.strictEqual(filled.subDir, '');
+
+    const clamped = P.normalizeSettings({ concurrency: 99, startGapSec: -3, retry: 'x', subDir: '/Hanime1/' }, defaults);
+    assert.strictEqual(clamped.concurrency, 16);
+    assert.strictEqual(clamped.startGapSec, 0);
+    assert.strictEqual(clamped.retry, 1);
+    assert.strictEqual(clamped.subDir, 'Hanime1');
+
+    const parsed = P.normalizeSettings({ concurrency: '3', startGapSec: '0.5', saveAs: 1, maxQuality: '1080' }, defaults);
+    assert.strictEqual(parsed.concurrency, 3);
+    assert.strictEqual(parsed.startGapSec, 0.5);
+    assert.strictEqual(parsed.saveAs, true);
+    assert.strictEqual(parsed.maxQuality, 1080);
+});
+
+test('addHistoryEntry 去重，重复下载更新为最新记录', () => {
+    let history = P.addHistoryEntry({}, '100001', { title: 'A', at: 1 }, 10);
+    history = P.addHistoryEntry(history, '100002', { title: 'B', at: 2 }, 10);
+    assert.deepStrictEqual(Object.keys(history).sort(), ['100001', '100002']);
+
+    history = P.addHistoryEntry(history, '100001', { title: 'A2', at: 3 }, 10);
+    assert.deepStrictEqual(Object.keys(history).sort(), ['100001', '100002']);
+    assert.strictEqual(history['100001'].title, 'A2');
+});
+
+test('addHistoryEntry 按时间戳保留最新 N 条', () => {
+    let history = {};
+    for (let i = 0; i < 5; i++) {
+        history = P.addHistoryEntry(history, String(100000 + i), { title: 'x', at: i + 1 }, 3);
+    }
+    assert.strictEqual(Object.keys(history).length, 3);
+    assert.ok(history['100004'], '应保留最新的记录');
+    assert.strictEqual(history['100000'], undefined, '最旧的记录应被丢弃');
+});
+
+test('progressValue 处理未知长度与超界进度', () => {
+    assert.strictEqual(P.progressValue({ lengthComputable: true, loaded: 5, total: 10 }), 50);
+    assert.strictEqual(P.progressValue({ lengthComputable: false, loaded: 5, total: 10 }), -1);
+    assert.strictEqual(P.progressValue({ lengthComputable: true, loaded: 30, total: 10 }), 100);
+    assert.strictEqual(P.progressValue(null), -1);
 });
 
 /* ------------------------------------------------------------------ */

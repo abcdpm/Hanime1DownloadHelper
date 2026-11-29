@@ -32,6 +32,7 @@ function loadPatchedScript(retry) {
     const source = fs.readFileSync(SCRIPT_PATH, 'utf8');
     const patched = source
         .replace('requestGap: [400, 900],', 'requestGap: [0, 0],')
+        .replace('startGapSec: 1.5,', 'startGapSec: 0,')
         .replace('retry: 1,', 'retry: ' + retry + ',');
     assert.notStrictEqual(patched, source, '未能替换 CONFIG 中的 requestGap/retry');
     return patched;
@@ -172,8 +173,8 @@ async function run() {
         assert.strictEqual(page.downloads.length, 1, 'GM_download 调用次数不对');
         const call = page.downloads[0];
         assert.ok(/\/100002-2160p\.mp4\?secure=/.test(call.url), '下载地址不是 2160p：' + call.url);
-        assert.strictEqual(call.name, '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4');
-        assert.strictEqual(call.saveAs, true);
+        assert.strictEqual(call.name, '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4');
+        assert.strictEqual(call.saveAs, false, "默认应后台静默下载（不弹保存框）");
         assert.strictEqual(page.fetched.length, 0, '播放页不应发起网络请求');
         page.window.close();
     });
@@ -234,7 +235,7 @@ async function run() {
         await flush();
         assert.strictEqual(page.downloads.length, 1);
         assert.ok(/\/100002-2160p\.mp4/.test(page.downloads[0].url), page.downloads[0].url);
-        assert.strictEqual(page.downloads[0].name, '[SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4');
+        assert.strictEqual(page.downloads[0].name, '[SampleBrand] [SampleMaker] サンプル作品 B (Animation_Ver.2) [2160p].mp4');
         page.window.close();
     });
 
@@ -305,7 +306,7 @@ async function run() {
         page.window.close();
     });
 
-    await test('连续点击两个卡片时按队列串行下载', async () => {
+    await test('连续点击两个卡片都会各自下载', async () => {
         const page = createPage('search-latest-release.html', SEARCH_URL, { autoComplete: true });
         const buttons = page.document.querySelectorAll('.gm-dl-btn');
         click(page.window, buttons[0]);
@@ -493,7 +494,12 @@ async function run() {
     console.log('\n[6] 列表页：队列/取消/懒加载');
 
     await test('排队中再次点击可把任务移出队列', async () => {
-        const page = createPage('search-latest-release.html', SEARCH_URL);   // 不自动完成，第一个任务一直占着队列
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            // 把并发设为 1，让第二个任务停在“排队”状态
+            mutate: (doc, win) => {
+                win.localStorage.setItem('hanime1-dl:settings:v1', JSON.stringify({ concurrency: 1, startGapSec: 0 }));
+            },
+        });
         const buttons = page.document.querySelectorAll('.gm-dl-btn');
 
         click(page.window, buttons[0]);
@@ -550,12 +556,13 @@ async function run() {
             .filter((c) => c.querySelector('a[href*="watch?v="]'))[0];
 
         const clone = source.cloneNode(true);
-        Array.from(clone.querySelectorAll('.gm-dl-btn')).forEach((b) => b.remove());
+        Array.from(clone.querySelectorAll('.gm-dl-btn, .gm-dl-check-wrap, .gm-dl-badge')).forEach((node) => node.remove());
         clone.setAttribute('title', '动态插入的卡片');
         page.document.body.appendChild(clone);
 
         await waitFor(() => clone.querySelector('.gm-dl-btn'), '补齐按钮');
         assert.ok(clone.querySelector('.gm-dl-btn'));
+        assert.ok(clone.querySelector('.gm-dl-check'), '同时应补齐勾选框');
         page.window.close();
     });
 
@@ -579,6 +586,184 @@ async function run() {
         assert.ok(/-1080p\.mp4/.test(page.anchorClicks[0].href), page.anchorClicks[0].href);
         assert.ok(/\[1080p\]\.mp4$/.test(page.anchorClicks[0].download), page.anchorClicks[0].download);
         assert.strictEqual(page.document.querySelector('.gm-watch-label').textContent, '下载完成');
+        page.window.close();
+    });
+
+    /* ---------------------------------------------------------------- */
+    console.log('\n[8] 批量勾选 / 已下载记录 / 底部工具条');
+
+    const HISTORY_KEY = 'hanime1-dl:history:v1';
+    const SETTINGS_KEY = 'hanime1-dl:settings:v1';
+
+    function setChecked(window, checkbox, checked) {
+        checkbox.checked = checked;
+        checkbox.dispatchEvent(new window.Event('change', { bubbles: true }));
+    }
+
+    function videoCards(document) {
+        return Array.from(document.querySelectorAll('.video-item-container'))
+            .filter((card) => card.querySelector('a[href*="watch?v="]'));
+    }
+
+    await test('每张视频卡片都有勾选框，且不在 <a> 内', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        const checks = page.document.querySelectorAll('.gm-dl-check');
+        assert.strictEqual(checks.length, 6);
+        assert.strictEqual(checks[0].closest('a'), null, '勾选框不应嵌在链接里');
+        assert.ok(page.document.querySelector('.gm-dl-dock-left'), '缺少左下角工具条');
+        assert.ok(page.document.querySelector('.gm-dl-dock-right'), '缺少右下角工具条');
+        assert.ok(page.document.querySelector('.gm-dl-start'), '缺少开始下载按钮');
+        page.window.close();
+    });
+
+    await test('已下载记录：卡片变灰、显示徽章、默认不勾选', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(HISTORY_KEY, JSON.stringify({
+                    '100101': { title: 'サンプル作品 01', fileName: 'x.mp4', quality: 1080, at: 1 },
+                }));
+            },
+        });
+        const card = page.document.querySelector('[data-gm-video="100101"]');
+        assert.ok(card, '未给卡片标记视频 ID');
+        assert.ok(card.classList.contains('gm-dl-downloaded'), '已下载卡片未变灰');
+        assert.strictEqual(card.querySelector('.gm-dl-badge').textContent, '已下载');
+        assert.strictEqual(card.querySelector('.gm-dl-check').checked, false);
+        page.window.close();
+    });
+
+    await test('全选未下载会跳过已下载，但仍可手动勾选', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(HISTORY_KEY, JSON.stringify({
+                    '100101': { title: 'x', fileName: 'x.mp4', quality: 1080, at: 1 },
+                }));
+            },
+        });
+        page.document.querySelector('[data-act="select-undownloaded"]').click();
+
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 5, '应只选中 5 个未下载的');
+        assert.strictEqual(page.document.querySelector('[data-gm-video="100101"] .gm-dl-check').checked, false);
+
+        setChecked(page.window, page.document.querySelector('[data-gm-video="100101"] .gm-dl-check'), true);
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 6, '已下载的应允许手动勾选');
+        page.window.close();
+    });
+
+    await test('取消全选会清空勾选并禁用开始按钮', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        page.document.querySelector('[data-act="select-undownloaded"]').click();
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 6);
+        assert.strictEqual(page.document.querySelector('.gm-dl-start').disabled, false);
+
+        page.document.querySelector('[data-act="clear"]').click();
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 0);
+        assert.strictEqual(page.document.querySelector('.gm-dl-start').disabled, true);
+        assert.strictEqual(page.document.querySelector('.gm-dl-count').textContent, '已选 0');
+        page.window.close();
+    });
+
+    await test('开始下载只下载勾选项目，完成后写入已下载记录', async () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, { autoComplete: true });
+        const cards = videoCards(page.document);
+
+        setChecked(page.window, cards[0].querySelector('.gm-dl-check'), true);
+        setChecked(page.window, cards[1].querySelector('.gm-dl-check'), true);
+        assert.ok(/开始下载 \(2\)/.test(page.document.querySelector('.gm-dl-start').textContent));
+
+        page.document.querySelector('.gm-dl-start').click();
+        await waitFor(() => page.downloads.length === 2, '两个勾选任务进入下载');
+        await waitFor(() => page.document.querySelectorAll('.gm-dl-downloaded').length >= 2, '卡片标记为已下载');
+
+        const history = JSON.parse(page.window.localStorage.getItem(HISTORY_KEY) || '{}');
+        assert.ok(history[cards[0].getAttribute('data-gm-video')], '未记录第一个视频');
+        assert.ok(history[cards[1].getAttribute('data-gm-video')], '未记录第二个视频');
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 0, '开始下载后应清空勾选');
+        page.window.close();
+    });
+
+    /* ---------------------------------------------------------------- */
+    console.log('\n[9] 通知栏 / 设置面板 / 静默下载');
+
+    await test('下载时右上角出现通知，成功后标记完成', async () => {
+        const page = createPage('watch-100001.html', WATCH_100001, { autoComplete: true });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+
+        await waitFor(() => page.document.querySelector('.gm-notify-item'), '出现通知');
+        const item = page.document.querySelector('.gm-notify-item');
+        assert.ok(/サンプル作品 A/.test(item.querySelector('.gm-notify-title').textContent), item.textContent);
+
+        await waitFor(() => item.getAttribute('data-state') === 'done', '通知变为完成');
+        assert.ok(/已保存/.test(item.querySelector('.gm-notify-status').textContent), item.textContent);
+        page.window.close();
+    });
+
+    await test('失败通知里点“重试”会重新下载', async () => {
+        const page = createPage('watch-100001.html', WATCH_100001, { failDownloads: 1, autoComplete: true });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+
+        await waitFor(() => {
+            const node = page.document.querySelector('.gm-notify-item');
+            return node && node.getAttribute('data-state') === 'error';
+        }, '进入失败状态');
+
+        const item = page.document.querySelector('.gm-notify-item');
+        const retry = item.querySelector('.gm-notify-retry');
+        assert.strictEqual(retry.hidden, false, '失败时应显示重试按钮');
+        assert.ok(/失败/.test(item.querySelector('.gm-notify-status').textContent), item.textContent);
+
+        retry.click();
+        await waitFor(() => page.downloads.length === 2, '重试后再次调用下载');
+        await waitFor(() => item.getAttribute('data-state') === 'done', '重试成功');
+        page.window.close();
+    });
+
+    await test('设置面板可修改并发数并持久化到 localStorage', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        page.document.querySelector('[data-act="settings"]').click();
+        const modal = page.document.querySelector('.gm-dl-modal');
+        assert.ok(modal, '未打开设置面板');
+
+        modal.querySelector('[name="concurrency"]').value = '3';
+        modal.querySelector('[name="startGapSec"]').value = '2';
+        modal.querySelector('[name="subDir"]').value = 'Hanime1';
+        modal.querySelector('[name="saveAs"]').value = '1';
+        modal.querySelector('.gm-dl-save').click();
+
+        assert.strictEqual(page.document.querySelector('.gm-dl-modal'), null, '保存后应关闭面板');
+        const saved = JSON.parse(page.window.localStorage.getItem(SETTINGS_KEY) || '{}');
+        assert.strictEqual(saved.concurrency, 3);
+        assert.strictEqual(saved.startGapSec, 2);
+        assert.strictEqual(saved.subDir, 'Hanime1');
+        assert.strictEqual(saved.saveAs, true);
+
+        page.document.querySelector('[data-act="settings"]').click();
+        assert.strictEqual(page.document.querySelector('[name="concurrency"]').value, '3', '再次打开应回显');
+        page.window.close();
+    });
+
+    await test('设置里的保存子目录会体现在下载文件名中', async () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            autoComplete: true,
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ subDir: 'Hanime1', concurrency: 2 }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-dl-btn'));
+        await waitFor(() => page.downloads.length === 1, '开始下载');
+        assert.ok(page.downloads[0].name.indexOf('Hanime1/') === 0, page.downloads[0].name);
+        page.window.close();
+    });
+
+    await test('开启“每次询问保存位置”后 saveAs=true', async () => {
+        const page = createPage('watch-100001.html', WATCH_100001, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({ saveAs: true }));
+            },
+        });
+        click(page.window, page.document.querySelector('.gm-watch-btn'));
+        await flush();
+        assert.strictEqual(page.downloads[0].saveAs, true);
         page.window.close();
     });
 
