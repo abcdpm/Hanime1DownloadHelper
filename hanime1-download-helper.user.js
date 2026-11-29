@@ -1,9 +1,13 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取（最高画质 · 批量下载）
 // @namespace    http://tampermonkey.net/
-// @version      4.1
+// @version      4.1.1
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
+// @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
+// @supportURL   https://github.com/abcdpm/Hanime1DownloadHelper/issues
+// @updateURL    https://github.com/abcdpm/Hanime1DownloadHelper/raw/refs/heads/main/hanime1-download-helper.user.js
+// @downloadURL  https://github.com/abcdpm/Hanime1DownloadHelper/raw/refs/heads/main/hanime1-download-helper.user.js
 // @match        https://hanime1.me/*
 // @grant        GM_download
 // @connect      hanime1.me

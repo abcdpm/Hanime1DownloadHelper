@@ -213,15 +213,52 @@ test('不误伤标题中间的正常连字符', () => {
 /* ------------------------------------------------------------------ */
 console.log('\n[5] 元数据校验');
 
+function readMeta() {
+    const source = fs.readFileSync(SCRIPT_PATH, 'utf8');
+    const matched = source.match(/\/\/ ==UserScript==([\s\S]*?)\/\/ ==\/UserScript==/);
+    assert.ok(matched, '未找到 UserScript 元数据块');
+    return matched[1];
+}
+
+function metaValue(meta, key) {
+    const matched = meta.match(new RegExp('@' + key + '\\s+(.+)'));
+    return matched ? matched[1].trim() : '';
+}
+
 test('@match 覆盖全部站点页面', () => {
-    const meta = fs.readFileSync(SCRIPT_PATH, 'utf8').slice(0, 1500);
-    assert.ok(/@match\s+https:\/\/hanime1\.me\/\*/.test(meta), '缺少全站 @match');
+    assert.ok(/@match\s+https:\/\/hanime1\.me\/\*/.test(readMeta()), '缺少全站 @match');
 });
 
 test('声明 GM_download 与 @connect', () => {
-    const meta = fs.readFileSync(SCRIPT_PATH, 'utf8').slice(0, 1500);
+    const meta = readMeta();
     assert.ok(/@grant\s+GM_download/.test(meta));
     assert.ok(/@connect\s+vdownload\.hembed\.com/.test(meta));
+});
+
+test('提供 GitHub raw 自动更新链接', () => {
+    const meta = readMeta();
+    const expected = 'https://github.com/abcdpm/Hanime1DownloadHelper/raw/refs/heads/main/hanime1-download-helper.user.js';
+    assert.strictEqual(metaValue(meta, 'updateURL'), expected, '@updateURL 不正确');
+    assert.strictEqual(metaValue(meta, 'downloadURL'), expected, '@downloadURL 不正确');
+});
+
+test('更新链接为 https 且指向 .user.js', () => {
+    const meta = readMeta();
+    ['updateURL', 'downloadURL'].forEach((key) => {
+        const url = metaValue(meta, key);
+        assert.ok(/^https:\/\//.test(url), key + ' 必须是 https：' + url);
+        assert.ok(/\.user\.js$/.test(url), key + ' 必须指向 .user.js：' + url);
+    });
+});
+
+test('提供仓库主页与问题反馈链接', () => {
+    const meta = readMeta();
+    assert.ok(/@homepageURL\s+https:\/\/github\.com\/abcdpm\/Hanime1DownloadHelper/.test(meta), '缺少 @homepageURL');
+    assert.ok(/@supportURL\s+https:\/\/github\.com\/abcdpm\/Hanime1DownloadHelper/.test(meta), '缺少 @supportURL');
+});
+
+test('@version 使用 x.y[.z] 格式', () => {
+    assert.ok(/^\d+\.\d+(\.\d+)?$/.test(metaValue(readMeta(), 'version')), '@version 格式不正确');
 });
 
 /* ------------------------------------------------------------------ */
