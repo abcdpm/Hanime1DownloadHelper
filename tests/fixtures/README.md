@@ -15,7 +15,7 @@
 | 直链域名 | 站点视频 CDN | `vdownload.example.invalid` |
 | 图片域名 | 站点图片 CDN | `cdn.example.invalid` |
 | 广告外链 | 站点广告商链接 | `ads.example.invalid` |
-| `secure` 签名 | 真实签名串 | `fixture-token-*`（**保留真实的时间戳格式**，用于过期判断测试） |
+| `secure` 签名 | 真实签名串 | `fixture-token-*`（**保留真实的时间戳格式**，用于过期判断测试；时间戳统一为 `4102444800/4102444801` 等远期值，避免样本随时间失效） |
 | 站点脚本 / 统计 / CSRF / 用户 ID / 评论 / 推荐位 | 存在 | 已全部移除 |
 
 ## 文件说明

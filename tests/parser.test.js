@@ -481,6 +481,20 @@ test('progressValue 处理未知长度与超界进度', () => {
     assert.strictEqual(P.progressValue(null), -1);
 });
 
+test('fixture 中的直链签名都未过期（避免测试随时间失效）', () => {
+    const files = [
+        'watch-100001.html', 'watch-100002.html', 'watch-100499.html',
+        'download-100001.html', 'download-100002.html',
+    ];
+    files.forEach((file) => {
+        const list = P.parseCandidatesFromHtml(readFixture(file));
+        assert.ok(list.length > 0, file + ' 未解析到直链');
+        list.forEach((candidate) => {
+            assert.ok(P.isUrlFresh(candidate, Date.now()), file + ' 中的直链已过期：' + candidate.url);
+        });
+    });
+});
+
 /* ------------------------------------------------------------------ */
 console.log('\n===== ' + passed + ' passed, ' + failures.length + ' failed =====');
 if (failures.length) {

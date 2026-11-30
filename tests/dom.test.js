@@ -282,10 +282,10 @@ async function run() {
         page.window.close();
     });
 
-    await test('按钮不在 <a> 内，点击被 preventDefault', () => {
+    await test('封面下载按钮位于封面左上角，点击被 preventDefault', () => {
         const page = createPage('search-latest-release.html', SEARCH_URL);
         const btn = page.document.querySelector('.gm-dl-btn');
-        assert.strictEqual(btn.closest('a'), null, '按钮不应嵌在链接里');
+        assert.ok(btn.closest('.thumb-container'), '下载按钮应位于封面图内');
         const event = click(page.window, btn);
         assert.strictEqual(event.defaultPrevented, true, '未阻止默认跳转');
         page.window.close();
@@ -600,7 +600,7 @@ async function run() {
     const SETTINGS_KEY = 'hanime1-dl:settings:v1';
 
     function setChecked(window, checkbox, checked) {
-        checkbox.checked = checked;
+        checkbox.setAttribute('aria-checked', checked ? 'true' : 'false');
         checkbox.dispatchEvent(new window.Event('change', { bubbles: true }));
     }
 
@@ -609,11 +609,20 @@ async function run() {
             .filter((card) => card.querySelector('a[href*="watch?v="]'));
     }
 
-    await test('每张视频卡片都有勾选框，且不在 <a> 内', () => {
+    await test('勾选框覆盖在封面右上角，点击不跳转且能勾选', () => {
         const page = createPage('search-latest-release.html', SEARCH_URL);
         const checks = page.document.querySelectorAll('.gm-dl-check');
         assert.strictEqual(checks.length, 6);
-        assert.strictEqual(checks[0].closest('a'), null, '勾选框不应嵌在链接里');
+
+        const first = checks[0];
+        assert.ok(first.closest('.thumb-container'), '勾选框应位于封面图内');
+        assert.ok(first.parentNode.classList.contains('gm-dl-check-wrap'));
+
+        const event = click(page.window, first);
+        assert.strictEqual(event.defaultPrevented, true, '未阻止跳转');
+        assert.strictEqual(first.getAttribute('aria-checked'), 'true', '点击应能勾选');
+        assert.strictEqual(page.document.querySelector('.gm-dl-count').textContent, '已选 1');
+
         assert.ok(page.document.querySelector('.gm-dl-dock-left'), '缺少左下角工具条');
         assert.ok(page.document.querySelector('.gm-dl-dock-right'), '缺少右下角工具条');
         assert.ok(page.document.querySelector('.gm-dl-start'), '缺少开始下载按钮');
@@ -632,7 +641,29 @@ async function run() {
         assert.ok(card, '未给卡片标记视频 ID');
         assert.ok(card.classList.contains('gm-dl-downloaded'), '已下载卡片未变灰');
         assert.strictEqual(card.querySelector('.gm-dl-badge').textContent, '已下载');
-        assert.strictEqual(card.querySelector('.gm-dl-check').checked, false);
+        assert.strictEqual(card.querySelector('.gm-dl-check').getAttribute('aria-checked'), 'false');
+        page.window.close();
+    });
+
+    await test('封面控件布局：下载左上、勾选右上、已下载徽章左下', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(HISTORY_KEY, JSON.stringify({
+                    '100101': { title: 'x', fileName: 'x.mp4', quality: 1080, at: 1 },
+                }));
+            },
+        });
+        const css = page.document.getElementById('gm-dl-style').textContent;
+        assert.ok(/\.gm-dl-btn\{[^}]*top:6px;left:6px/.test(css), '下载按钮应在左上角');
+        assert.ok(/\.gm-dl-check-wrap\{[^}]*top:6px;right:6px/.test(css), '勾选框应在右上角');
+        assert.ok(/\.gm-dl-badge\{[^}]*left:6px;bottom:8px/.test(css), '已下载徽章应在左下角并上移');
+        assert.ok(/\.gm-thumb-ctl\{[^}]*pointer-events:none/.test(css), '浮层不应拦截封面点击');
+
+        const card = page.document.querySelector('[data-gm-video="100101"]');
+        const badge = card.querySelector('.gm-dl-badge');
+        assert.ok(badge, '缺少已下载徽章');
+        assert.ok(badge.closest('.thumb-container'), '徽章应位于封面图内（左下角）');
+        assert.ok(badge.parentNode.classList.contains('gm-thumb-ctl'));
         page.window.close();
     });
 
@@ -646,22 +677,22 @@ async function run() {
         });
         page.document.querySelector('[data-act="select-undownloaded"]').click();
 
-        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 5, '应只选中 5 个未下载的');
-        assert.strictEqual(page.document.querySelector('[data-gm-video="100101"] .gm-dl-check').checked, false);
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check[aria-checked="true"]').length, 5, '应只选中 5 个未下载的');
+        assert.strictEqual(page.document.querySelector('[data-gm-video="100101"] .gm-dl-check').getAttribute('aria-checked'), 'false');
 
         setChecked(page.window, page.document.querySelector('[data-gm-video="100101"] .gm-dl-check'), true);
-        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 6, '已下载的应允许手动勾选');
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check[aria-checked="true"]').length, 6, '已下载的应允许手动勾选');
         page.window.close();
     });
 
     await test('取消全选会清空勾选并禁用开始按钮', () => {
         const page = createPage('search-latest-release.html', SEARCH_URL);
         page.document.querySelector('[data-act="select-undownloaded"]').click();
-        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 6);
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check[aria-checked="true"]').length, 6);
         assert.strictEqual(page.document.querySelector('.gm-dl-start').disabled, false);
 
         page.document.querySelector('[data-act="clear"]').click();
-        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 0);
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check[aria-checked="true"]').length, 0);
         assert.strictEqual(page.document.querySelector('.gm-dl-start').disabled, true);
         assert.strictEqual(page.document.querySelector('.gm-dl-count').textContent, '已选 0');
         page.window.close();
@@ -682,7 +713,7 @@ async function run() {
         const history = JSON.parse(page.window.localStorage.getItem(HISTORY_KEY) || '{}');
         assert.ok(history[cards[0].getAttribute('data-gm-video')], '未记录第一个视频');
         assert.ok(history[cards[1].getAttribute('data-gm-video')], '未记录第二个视频');
-        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check:checked').length, 0, '开始下载后应清空勾选');
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check[aria-checked="true"]').length, 0, '开始下载后应清空勾选');
         page.window.close();
     });
 

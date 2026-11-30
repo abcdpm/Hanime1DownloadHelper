@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      4.2.1
+// @version      4.2.2
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -585,19 +585,24 @@
 
     var CSS_TEXT = `
 /* ---- 列表页卡片 ---- */
-.gm-dl-btn{position:absolute;top:6px;right:6px;z-index:21;min-width:30px;height:30px;padding:0 7px;border:0;border-radius:6px;background:rgba(0,0,0,.7);color:#fff;font-size:13px;font-weight:600;line-height:30px;text-align:center;cursor:pointer;opacity:0;transition:opacity .15s ease,background-color .15s ease;font-family:inherit;box-sizing:border-box}
+.gm-dl-btn{position:absolute;top:6px;left:6px;z-index:21;min-width:30px;height:30px;padding:0 7px;border:0;border-radius:6px;background:rgba(0,0,0,.7);color:#fff;font-size:13px;font-weight:600;line-height:30px;text-align:center;cursor:pointer;opacity:0;transition:opacity .15s ease,background-color .15s ease;font-family:inherit;box-sizing:border-box}
 .video-item-container{position:relative}
+.thumb-container{position:relative}
+.gm-thumb-ctl{position:absolute;top:0;left:0;right:0;bottom:0;z-index:20;pointer-events:none}
+.gm-thumb-ctl>*{pointer-events:auto}
 .video-item-container:hover .gm-dl-btn,.gm-dl-btn:focus{opacity:1}
 .gm-dl-btn[data-state="queued"]{background:#6c757d;opacity:1}
 .gm-dl-btn[data-state="busy"]{background:#17a2b8;opacity:1}
 .gm-dl-btn[data-state="downloading"]{background:#007bff;opacity:1}
 .gm-dl-btn[data-state="done"]{background:#28a745;opacity:1}
 .gm-dl-btn[data-state="error"]{background:#dc3545;opacity:1}
-.gm-dl-check-wrap{position:absolute;top:6px;left:6px;z-index:21;line-height:0}
-.gm-dl-check{width:18px;height:18px;margin:0;cursor:pointer;accent-color:#007bff}
+.gm-dl-check-wrap{position:absolute;top:6px;right:6px;z-index:21;line-height:0}
+.gm-dl-check{width:18px;height:18px;margin:0;padding:0;border:2px solid #fff;border-radius:4px;background:rgba(0,0,0,.55);cursor:pointer;box-sizing:border-box;position:relative;appearance:none;-webkit-appearance:none;outline:none}
+.gm-dl-check[aria-checked="true"]{background:#007bff;border-color:#007bff}
+.gm-dl-check[aria-checked="true"]::after{content:"✓";position:absolute;left:0;top:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;font-size:12px;line-height:1;color:#fff}
 .gm-dl-downloaded{opacity:.45}
 .gm-dl-downloaded .gm-dl-check{cursor:not-allowed}
-.gm-dl-badge{position:absolute;left:6px;bottom:6px;z-index:21;background:rgba(40,167,69,.95);color:#fff;font-size:11px;line-height:1.6;padding:0 6px;border-radius:4px;pointer-events:none}
+.gm-dl-badge{position:absolute;left:6px;bottom:8px;z-index:21;background:rgba(40,167,69,.95);color:#fff;font-size:11px;line-height:1.6;padding:0 6px;border-radius:4px;pointer-events:none}
 @media (hover:none){.gm-dl-btn{opacity:.92;min-width:34px;height:34px;line-height:34px}}
 
 /* ---- 下载页按钮 ---- */
@@ -1298,7 +1303,19 @@
         });
     }
 
-    /** 给每张视频卡片加：批量勾选框 + 快速下载按钮 + 已下载标记 */
+    /** 封面图上的浮层（勾选框 / 下载按钮 / 已下载徽章都放这里，跟随封面定位） */
+    function cardOverlay(card) {
+        var host = card.querySelector('.thumb-container') || card;
+        var overlay = host.querySelector('.gm-thumb-ctl');
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.className = 'gm-thumb-ctl';
+            host.appendChild(overlay);
+        }
+        return overlay;
+    }
+
+    /** 给每张视频卡片加：封面右上角勾选框 + 左上角快速下载 + 左下角已下载标记 */
     function scanListCards() {
         var cards = document.querySelectorAll(CARD_SELECTOR);
         for (var i = 0; i < cards.length; i++) {
@@ -1312,17 +1329,28 @@
 
             card.setAttribute(HISTORY_BTN_ATTR, videoId);
             var title = cardTitle(card, videoId);
+            var overlay = cardOverlay(card);
 
             var wrap = document.createElement('div');
             wrap.className = 'gm-dl-check-wrap';
-            var check = document.createElement('input');
-            check.type = 'checkbox';
+            var check = document.createElement('button');
+            check.type = 'button';
             check.className = 'gm-dl-check';
+            check.setAttribute('role', 'checkbox');
+            check.setAttribute('aria-checked', 'false');
+            check.setAttribute('aria-label', '选择：' + title);
             check.title = '勾选后可批量下载：' + title;
-            check.addEventListener('click', function (event) { event.stopPropagation(); });
+            check.addEventListener('mousedown', function (event) { event.stopPropagation(); });
+            check.addEventListener('click', function (event) {
+                // 控件位于卡片 <a> 内：阻止默认跳转；勾选状态由脚本维护（避免与 <a> 的原生激活冲突）
+                event.preventDefault();
+                event.stopPropagation();
+                this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+                updateDockState();
+            });
             check.addEventListener('change', updateDockState);
             wrap.appendChild(check);
-            card.appendChild(wrap);
+            overlay.appendChild(wrap);
 
             var btn = document.createElement('button');
             btn.type = 'button';
@@ -1330,12 +1358,23 @@
             btn.setAttribute('data-state', 'idle');
             btn.textContent = '\u2b07';
             btn.title = '下载最高画质：' + title;
+            btn.addEventListener('mousedown', function (event) { event.stopPropagation(); });
             bindCardDownload(btn, card, videoId, title);
-            card.appendChild(btn);
+            overlay.appendChild(btn);
 
             setCardDownloaded(card, isDownloaded(videoId));
         }
         updateDockState();
+    }
+
+    function cardSelected(card) {
+        var check = card.querySelector('.gm-dl-check');
+        return !!(check && check.getAttribute('aria-checked') === 'true');
+    }
+
+    function setCardSelected(card, selected) {
+        var check = card.querySelector('.gm-dl-check');
+        if (check) check.setAttribute('aria-checked', selected ? 'true' : 'false');
     }
 
     function setCardDownloaded(card, downloaded) {
@@ -1347,13 +1386,12 @@
             badge = document.createElement('span');
             badge.className = 'gm-dl-badge';
             badge.textContent = '已下载';
-            card.appendChild(badge);
+            cardOverlay(card).appendChild(badge);   // 徽章跟随封面图定位（左下角）
         } else if (!downloaded && badge) {
             badge.remove();
         }
 
-        var check = card.querySelector('.gm-dl-check');
-        if (downloaded && check) check.checked = false;
+        if (downloaded) setCardSelected(card, false);
     }
 
     /** 下载完成后，把页面上同一视频的所有卡片标记为“已下载” */
@@ -1421,25 +1459,23 @@
 
     function selectedCards() {
         return Array.prototype.slice.call(document.querySelectorAll(CARD_SELECTOR)).filter(function (card) {
-            var check = card.querySelector('.gm-dl-check');
-            return !!(check && check.checked && card.getAttribute(HISTORY_BTN_ATTR));
+            return !!card.getAttribute(HISTORY_BTN_ATTR) && cardSelected(card);
         });
     }
 
     /** 全选未下载：已下载的不会自动勾选（仍可手动勾选） */
     function selectUndownloaded() {
         Array.prototype.forEach.call(document.querySelectorAll(CARD_SELECTOR), function (card) {
-            var check = card.querySelector('.gm-dl-check');
             var id = card.getAttribute(HISTORY_BTN_ATTR);
-            if (!check || !id) return;
-            check.checked = !isDownloaded(id);
+            if (!id) return;
+            setCardSelected(card, !isDownloaded(id));
         });
         updateDockState();
     }
 
     function clearSelection() {
-        Array.prototype.forEach.call(document.querySelectorAll('.gm-dl-check'), function (check) {
-            check.checked = false;
+        Array.prototype.forEach.call(document.querySelectorAll(CARD_SELECTOR), function (card) {
+            setCardSelected(card, false);
         });
         updateDockState();
     }
