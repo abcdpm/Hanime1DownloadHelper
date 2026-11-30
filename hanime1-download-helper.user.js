@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      4.2.2
+// @version      4.2.3
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -247,6 +247,47 @@
             if (value) return value;
         }
         return '';
+    }
+
+    /** 极简 HTML → 纯文本（去标签、解实体） */
+    function htmlToText(html) {
+        return decodeEntities(String(html == null ? '' : html)
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&#39;|&apos;/gi, "'")
+            .replace(/\s+/g, ' '))
+            .trim();
+    }
+
+    /**
+     * 从详情页 HTML 里提取标题候选。
+     * 列表页（搜索/首页）下载时用它拿到与详情页一致的文件名。
+     * 来源：<title>、og:title、#shareBtn-title / 第一个 <h3>、#video-artist-name
+     */
+    function parseTitleFromHtml(html) {
+        var text = String(html == null ? '' : html);
+
+        var titleTag = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        var ogTag = text.match(/<meta[^>]+property=["']og:title["'][^>]*>/i);
+        var ogContent = ogTag ? (ogTag[0].match(/content=["']([^"']*)["']/i) || [])[1] : '';
+        var h3Tag = text.match(/<h3[^>]*id=["']shareBtn-title["'][^>]*>([\s\S]*?)<\/h3>/i) ||
+            text.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
+        var artistTag = text.match(/<a[^>]*id=["']video-artist-name["'][^>]*>([\s\S]*?)<\/a>/i);
+
+        return {
+            title: stripSiteSuffix(htmlToText(titleTag ? titleTag[1] : '')),
+            og: stripSiteSuffix(htmlToText(ogContent || '')),
+            h3: htmlToText(h3Tag ? h3Tag[1] : ''),
+            artist: htmlToText(artistTag ? artistTag[1] : ''),
+        };
+    }
+
+    /** 按设置来源 + 作者前缀，生成最终标题 */
+    function buildResolvedTitle(parts, source) {
+        var map = parts || {};
+        return mergeArtist(pickTitle(map, source), map.artist);
     }
 
     /** 进度百分比文本；非确定长度进度返回空串，超过 100% 时封顶 */
@@ -535,13 +576,14 @@
         if (!hit) return null;
         if (Date.now() - hit.at > CONFIG.cacheTTL) return null;
         if (!isUrlFresh(hit.best)) return null;
-        return hit.best;
+        return hit;
     }
 
     /**
-     * 给定视频 ID 解析出最高画质直链。
+     * 给定视频 ID 解析出最高画质直链，并同时解析出「详情页标题」。
      * 优先请求体积小的下载页（约 30KB，是播放页的 1/20~1/30），
      * 未登录/下载页不可用时再回退播放页（约 600~900KB）。
+     * @returns {Promise<{best:Object, title:string, at:number}>}
      */
     function resolveBestLink(videoId, options) {
         var opts = options || {};
@@ -549,12 +591,14 @@
         if (cached) return Promise.resolve(cached);
 
         var candidates = [];
+        var titleParts = null;
         var lastError = null;
 
         return serializeRequest(function () {
             return fetchText(ORIGIN + '/download?v=' + encodeURIComponent(videoId));
         }).then(function (html) {
             candidates = parseCandidatesFromHtml(html);
+            titleParts = parseTitleFromHtml(html);
         }, function (err) {
             lastError = err;
         }).then(function () {
@@ -563,6 +607,7 @@
                 return fetchText(ORIGIN + '/watch?v=' + encodeURIComponent(videoId));
             }).then(function (html) {
                 candidates = parseCandidatesFromHtml(html);
+                titleParts = parseTitleFromHtml(html);
             }, function (err) {
                 lastError = lastError || err;
             });
@@ -570,9 +615,13 @@
             if (!candidates.length) {
                 throw lastError || new Error('未解析到视频直链（可能需要登录或通过 Cloudflare 验证）');
             }
-            var best = pickBest(candidates, { maxQuality: getSettings().maxQuality });
-            resolvedCache[videoId] = { best: best, at: Date.now() };
-            return best;
+            var entry = {
+                best: pickBest(candidates, { maxQuality: getSettings().maxQuality }),
+                title: buildResolvedTitle(titleParts, getSettings().titleSource),
+                at: Date.now(),
+            };
+            resolvedCache[videoId] = entry;
+            return entry;
         });
     }
 
@@ -728,6 +777,20 @@
         while (panel.children.length > 30) panel.removeChild(panel.lastChild);
         job.node = item;
         return item;
+    }
+
+    /** 解析出详情页标题后，同步更新任务与通知条目上的标题 */
+    function setJobTitle(job, title) {
+        var clean = String(title || '').trim();
+        if (!clean || clean === job.title) return;
+        job.title = clean;
+        if (job.node && job.node.parentNode) {
+            var node = job.node.querySelector('.gm-notify-title');
+            if (node) {
+                node.textContent = clean;
+                node.title = clean;
+            }
+        }
     }
 
     function notifyUpdate(job, state, text, percent) {
@@ -937,12 +1000,16 @@
     /** 真正执行一次「解析 → 下载」；锁由 attemptJob 获取 */
     function downloadOnce(job) {
         var ready = job.candidate
-            ? Promise.resolve(job.candidate)
+            ? Promise.resolve({ best: job.candidate, title: '' })
             : resolveBestLink(job.videoId, { force: !!job.forceResolve });
 
-        return ready.then(function (candidate) {
+        return ready.then(function (resolved) {
+            var candidate = (resolved && resolved.best) ? resolved.best : resolved;
             job.candidate = candidate;
             job.forceResolve = false;
+
+            // 列表页的标题取自卡片，可能与详情页不一致 → 用解析到的详情页标题覆盖
+            if (resolved && resolved.title) setJobTitle(job, resolved.title);
             if (job.cancelled) throw makeCancelledError();
 
             job.fileName = buildDownloadName(job.title, candidate);

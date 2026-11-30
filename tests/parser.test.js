@@ -37,6 +37,9 @@ function loadParsers() {
             pickTitle: pickTitle,
             hasResolution: hasResolution,
             mergeArtist: mergeArtist,
+            htmlToText: htmlToText,
+            parseTitleFromHtml: parseTitleFromHtml,
+            buildResolvedTitle: buildResolvedTitle,
             formatPercent: formatPercent,
             progressValue: progressValue,
             normalizeSettings: normalizeSettings,
@@ -493,6 +496,39 @@ test('fixture 中的直链签名都未过期（避免测试随时间失效）', 
             assert.ok(P.isUrlFresh(candidate, Date.now()), file + ' 中的直链已过期：' + candidate.url);
         });
     });
+});
+
+test('从下载页 HTML 解析标题（含品牌前缀）', () => {
+    const parts = P.parseTitleFromHtml(readFixture('download-100002.html'));
+    assert.strictEqual(parts.h3, '[SampleMaker] サンプル作品 B (Animation/Ver.2)');
+    assert.strictEqual(parts.title, '[SampleBrand] [SampleMaker] サンプル作品 B (Animation/Ver.2)');
+    assert.strictEqual(parts.artist, '');
+});
+
+test('从播放页 HTML 解析标题与作者，并解码 HTML 实体', () => {
+    const parts = P.parseTitleFromHtml(readFixture('watch-100499.html'));
+    assert.strictEqual(parts.h3, '[lmsk] Claret&Promeia01 1440p');
+    assert.strictEqual(parts.artist, 'lmsk');
+    assert.ok(parts.title.indexOf('[lmsk] Claret&Promeia01 1440p') === 0, parts.title);
+});
+
+test('parseTitleFromHtml 对缺失字段返回空串', () => {
+    const parts = P.parseTitleFromHtml('<html><body><table class="download-table"></table></body></html>');
+    assert.strictEqual(parts.title, '');
+    assert.strictEqual(parts.og, '');
+    assert.strictEqual(parts.h3, '');
+    assert.strictEqual(parts.artist, '');
+});
+
+test('buildResolvedTitle 按来源取标题并补作者前缀', () => {
+    const parts = { title: 'T', og: 'OG', h3: 'H3', artist: 'lmsk' };
+    assert.strictEqual(P.buildResolvedTitle(parts, 'h3'), '[lmsk] H3');
+    assert.strictEqual(P.buildResolvedTitle(parts, 'title'), '[lmsk] T');
+    assert.strictEqual(P.buildResolvedTitle({ h3: '[lmsk] X', artist: 'lmsk' }, 'h3'), '[lmsk] X');
+});
+
+test('htmlToText 去标签并解码实体', () => {
+    assert.strictEqual(P.htmlToText('<b>A&amp;B</b>&nbsp;<i>C</i>'), 'A&B C');
 });
 
 /* ------------------------------------------------------------------ */

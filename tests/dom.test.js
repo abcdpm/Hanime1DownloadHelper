@@ -97,10 +97,14 @@ function createPage(sampleFile, url, options) {
         if (typeof opts.fetchImpl === 'function') return opts.fetchImpl(href, window);
         const matched = /v=(\d+)/.exec(href);
         const id = matched ? matched[1] : '0';
-        const html = '<table class="download-table">' +
-            '<tr><td><a data-url="https://vdownload.example.invalid/' + id + '-720p.mp4?secure=a==,1796007660">x</a></td></tr>' +
-            '<tr><td><a data-url="https://vdownload.example.invalid/' + id + '-1080p.mp4?secure=b==,1796007660">x</a></td></tr>' +
-            '</table>';
+        const html = '<!DOCTYPE html><html><head>' +
+            '<title>下載 [DetailTitle] 作品 ' + id + ' - H動漫/裏番/線上看 - Hanime1.me</title>' +
+            '<meta property="og:title" content="下載 [DetailTitle] 作品 ' + id + ' - Hanime1.me">' +
+            '</head><body><div class="mobile-padding"><h3>[DetailTitle] 作品 ' + id + '</h3>' +
+            '<table class="download-table">' +
+            '<tr><td><a data-url="https://vdownload.example.invalid/' + id + '-720p.mp4?secure=a==,4102444800">x</a></td></tr>' +
+            '<tr><td><a data-url="https://vdownload.example.invalid/' + id + '-1080p.mp4?secure=b==,4102444800">x</a></td></tr>' +
+            '</table></div></body></html>';
         return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(html) });
     };
 
@@ -295,7 +299,7 @@ async function run() {
         const page = createPage('search-latest-release.html', SEARCH_URL, { autoComplete: true });
         const card = page.document.querySelectorAll('.video-item-container')[2];
         const btn = card.querySelector('.gm-dl-btn');
-        const title = card.getAttribute('title');
+        const id = card.getAttribute('data-gm-video');
 
         click(page.window, btn);
         await waitFor(() => btn.getAttribute('data-state') === 'done', '卡片下载完成');
@@ -304,7 +308,7 @@ async function run() {
         assert.ok(/\/download\?v=\d+/.test(page.fetched[0]), '应优先请求体积更小的下载页：' + page.fetched[0]);
         assert.strictEqual(page.downloads.length, 1);
         assert.ok(/-1080p\.mp4/.test(page.downloads[0].url), page.downloads[0].url);
-        assert.ok(page.downloads[0].name.indexOf(title.slice(0, 10)) === 0, '文件名未使用卡片标题：' + page.downloads[0].name);
+        assert.strictEqual(page.downloads[0].name, '[DetailTitle] 作品 ' + id + ' [1080p].mp4', '文件名应使用详情页标题');
         assert.strictEqual(btn.textContent, '\u2713');
         assert.strictEqual(page.downloads[0].saveAs, false, '批量下载不应弹保存框');
         page.window.close();
@@ -537,13 +541,22 @@ async function run() {
         page.window.close();
     });
 
-    await test('卡片没有 title 属性时回退到 .title 文本作为文件名', async () => {
+    await test('详情页取不到标题时回退到卡片标题', async () => {
         const pickVideoCard = (doc) => Array.from(doc.querySelectorAll('.video-item-container'))
             .filter((c) => c.querySelector('a[href*="watch?v="]'))[0];
 
         const page = createPage('search-latest-release.html', SEARCH_URL, {
             autoComplete: true,
             mutate: (doc) => { pickVideoCard(doc).removeAttribute('title'); },
+            fetchImpl: () => Promise.resolve({
+                ok: true,
+                status: 200,
+                text: () => Promise.resolve(
+                    '<table class="download-table"><tr><td>' +
+                    '<a data-url="https://vdownload.example.invalid/1-1080p.mp4?secure=b==,4102444800">x</a>' +
+                    '</td></tr></table>'
+                ),
+            }),
         });
         const card = pickVideoCard(page.document);
         const expected = card.querySelector('.title').textContent.trim();
@@ -551,6 +564,25 @@ async function run() {
         click(page.window, card.querySelector('.gm-dl-btn'));
         await waitFor(() => card.querySelector('.gm-dl-btn').getAttribute('data-state') === 'done', '完成');
         assert.strictEqual(page.downloads[0].name.indexOf(expected.slice(0, 10)), 0, page.downloads[0].name);
+        page.window.close();
+    });
+
+    await test('搜索页下载使用详情页标题（而非卡片标题）', async () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, { autoComplete: true });
+        const card = videoCards(page.document)[0];
+        const id = card.getAttribute('data-gm-video');
+        const cardTitleText = card.getAttribute('title');
+
+        click(page.window, card.querySelector('.gm-dl-btn'));
+        await waitFor(() => page.downloads.length === 1, '开始下载');
+
+        assert.strictEqual(page.downloads[0].name, '[DetailTitle] 作品 ' + id + ' [1080p].mp4');
+        assert.notStrictEqual(page.downloads[0].name.indexOf(cardTitleText), 0, '不应再使用卡片标题');
+
+        await waitFor(() => {
+            const node = page.document.querySelector('.gm-notify-title');
+            return node && node.textContent === '[DetailTitle] 作品 ' + id;
+        }, '通知标题同步为详情页标题');
         page.window.close();
     });
 
