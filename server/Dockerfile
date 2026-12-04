@@ -59,26 +59,3 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-
-COPY server.js ./
-COPY src ./src
-COPY public ./public
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh \
-    && chmod +x /usr/local/bin/entrypoint.sh
-
-ENV HF_HOST=0.0.0.0 \
-    HF_PORT=8787 \
-    HF_DATA_DIR=/app/data \
-    HF_DOWNLOAD_DIR=/app/downloads \
-    NODE_ENV=production
-
-VOLUME ["/app/data", "/app/downloads"]
-EXPOSE 8787
-
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD node -e "fetch('http://127.0.0.1:'+(process.env.HF_PORT||8787)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-
-ARG APP_VERSION=dev
-ENV APP_VERSION=$APP_VERSION
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
