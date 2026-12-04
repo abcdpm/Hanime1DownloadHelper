@@ -15,6 +15,7 @@ const { TaskStore } = require('./src/store');
 const { Downloader } = require('./src/downloader');
 const { Processor } = require('./src/processor');
 const { QueueManager } = require('./src/queue');
+const { LocalStateStore } = require('./src/state');
 const { createHandler } = require('./src/api');
 
 const VERSION = require('./package.json').version;
@@ -58,7 +59,9 @@ function bootstrap(overrides) {
     const queue = new QueueManager({ store, config, logger, downloader, processor });
     queue.start();
 
-    const handler = createHandler({ config, store, queue, logger, keys, processor });
+    const state = new LocalStateStore({ dataDir: config.get('dataDir'), logger });
+
+    const handler = createHandler({ config, store, queue, logger, keys, processor, state });
     const server = http.createServer((req, res) => {
         Promise.resolve(handler(req, res)).catch((err) => {
             logger.error('未捕获请求异常: ' + err.message);
@@ -87,12 +90,13 @@ function bootstrap(overrides) {
         server.close();
         await queue.stop();
         store.flush();
+        state.flush();
         setTimeout(() => process.exit(0), 200);
     }
     process.on('SIGINT', () => shutdown('SIGINT'));
     process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-    return { server, config, store, queue, logger, keys, downloader, processor };
+    return { server, config, store, queue, logger, keys, downloader, processor, state };
 }
 
 if (require.main === module) bootstrap();

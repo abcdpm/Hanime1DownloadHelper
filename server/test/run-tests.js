@@ -16,6 +16,7 @@ const { KeyStore, safeEqual } = require(path.join(SRC, 'keys'));
 const { TaskStore } = require(path.join(SRC, 'store'));
 const { Processor, uniquePath } = require(path.join(SRC, 'processor'));
 const { QueueManager } = require(path.join(SRC, 'queue'));
+const { LocalStateStore } = require(path.join(SRC, 'state'));
 const util = require(path.join(SRC, 'util'));
 const { buildTaskRecord } = require(path.join(SRC, 'api'));
 
@@ -285,6 +286,36 @@ async function run() {
         return { dir, config, store, downloader, processor, queue };
     }
 
+    await test('LocalStateStore 合并本地记录（去重/裁剪/持久化）', () => {
+        const dir = tmpDir('state-');
+        const store = new LocalStateStore({ dataDir: dir, logger: quietLogger(), maxEntries: 2 });
+
+        assert.strictEqual(store.mergeDownloaded({
+            '100001': { title: 'A', fileName: 'A.mp4', at: '2026-01-01T00:00:00.000Z' },
+        }), 1);
+        assert.strictEqual(store.count(), 1);
+
+        // 重复 id 不算新增，但字段会被更新
+        assert.strictEqual(store.mergeDownloaded({
+            '100001': { title: 'A2', fileName: 'A2.mp4', at: '2026-01-02T00:00:00.000Z' },
+        }), 0);
+        assert.strictEqual(store.list()[0].title, 'A2');
+        assert.strictEqual(store.list()[0].source, 'browser');
+
+        // 超出 maxEntries 时淘汰最旧
+        store.mergeDownloaded({ '100002': { title: 'B', at: '2026-01-03T00:00:00.000Z' } });
+        store.mergeDownloaded({ '100003': { title: 'C', at: '2026-01-04T00:00:00.000Z' } });
+        assert.strictEqual(store.count(), 2);
+        assert.deepStrictEqual(store.list().map((item) => item.videoId).sort(), ['100002', '100003']);
+
+        // 空 id 被忽略
+        assert.strictEqual(store.mergeDownloaded({ '': { title: 'x' } }), 0);
+
+        store.flush();
+        const reloaded = new LocalStateStore({ dataDir: dir, logger: quietLogger() });
+        assert.strictEqual(reloaded.count(), 2, '应能从 state.json 恢复');
+    });
+
     await test('成功流程写入 done + 文件名', async () => {
         const ctx = fakeQueue();
         const task = ctx.store.add({ id: 'a', title: 'A', url: 'http://x/a.mp4', fileName: 'A [1080p].mp4' });
@@ -456,6 +487,49 @@ async function run() {
                 method: 'PUT', headers: auth, body: JSON.stringify({ concurrency: '4' }),
             }).then((r) => r.json());
             assert.strictEqual(updated.config.concurrency, 4);
+
+            // ---- 同步接口：服务端已完成任务（供油猴脚本回填「已下载」） ----
+            const sync = await fetch(base + '/api/sync', { headers: auth }).then((r) => r.json());
+            assert.strictEqual(sync.ok, true);
+            const remote = sync.downloaded.find((item) => item.videoId === '409499');
+            assert.ok(remote, '同步应包含已完成任务：' + JSON.stringify(sync.downloaded));
+            assert.strictEqual(remote.source, 'nas');
+            assert.strictEqual(remote.fileName, fileName);
+            assert.ok(Array.isArray(sync.downloading), '应返回下载中列表');
+
+            // ---- 双向同步：浏览器上传本地记录后也可在 /api/sync 中取回 ----
+            const uploaded = await fetch(base + '/api/state', {
+                method: 'PUT',
+                headers: auth,
+                body: JSON.stringify({
+                    downloaded: {
+                        '123456': { title: '本地下载测试', fileName: '本地下载测试.mp4', at: '2026-01-02T03:04:05.000Z' },
+                    },
+                }),
+            }).then((r) => r.json());
+            assert.strictEqual(uploaded.ok, true);
+            assert.strictEqual(uploaded.added, 1);
+
+            const merged = await fetch(base + '/api/sync', { headers: auth }).then((r) => r.json());
+            const local = merged.downloaded.find((item) => item.videoId === '123456');
+            assert.ok(local, '同步应包含浏览器上传的本地记录');
+            assert.strictEqual(local.source, 'browser');
+            assert.strictEqual(local.title, '本地下载测试');
+
+            // 幂等：重复上传同一条只更新不新增
+            const again = await fetch(base + '/api/state', {
+                method: 'PUT',
+                headers: auth,
+                body: JSON.stringify({ downloaded: { '123456': { title: '本地下载测试' } } }),
+            }).then((r) => r.json());
+            assert.strictEqual(again.added, 0);
+            assert.strictEqual(again.total, 1);
+
+            // 鉴权：同步接口同样需要 API Key
+            assert.strictEqual((await fetch(base + '/api/sync')).status, 401);
+            assert.strictEqual((await fetch(base + '/api/state', {
+                method: 'PUT', body: JSON.stringify({ downloaded: {} }),
+            })).status, 401);
 
             // 删除任务记录
             await fetch(base + '/api/tasks/' + id + '?remove=1', { method: 'DELETE', headers: auth });

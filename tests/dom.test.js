@@ -760,7 +760,7 @@ async function run() {
 
         setChecked(page.window, cards[0].querySelector('.gm-dl-check'), true);
         setChecked(page.window, cards[1].querySelector('.gm-dl-check'), true);
-        assert.ok(/开始下载 \(2\)/.test(page.document.querySelector('.gm-dl-start').textContent));
+        assert.ok(/本地下载 \(2\)/.test(page.document.querySelector('.gm-dl-start').textContent));
 
         page.document.querySelector('.gm-dl-start').click();
         await waitFor(() => page.downloads.length === 2, '两个勾选任务进入下载');
@@ -811,7 +811,7 @@ async function run() {
 
     await test('设置面板可修改并发数并持久化到 localStorage', () => {
         const page = createPage('search-latest-release.html', SEARCH_URL);
-        page.document.querySelector('.gm-dl-fab').click();
+        page.document.querySelector('.gm-dl-dock-right [data-act="settings"]').click();
         const modal = page.document.querySelector('.gm-dl-modal');
         assert.ok(modal, '未打开设置面板');
         assert.strictEqual(modal.querySelector('[name="titleSource"]').value, 'h3', '标题来源默认应为 #shareBtn-title');
@@ -832,7 +832,7 @@ async function run() {
         assert.strictEqual(saved.saveAs, true);
         assert.strictEqual(saved.titleSource, 'og');
 
-        page.document.querySelector('.gm-dl-fab').click();
+        page.document.querySelector('.gm-dl-dock-right [data-act="settings"]').click();
         assert.strictEqual(page.document.querySelector('[name="concurrency"]').value, '3', '再次打开应回显');
         assert.strictEqual(page.document.querySelector('[name="titleSource"]').value, 'og', '标题来源应回显');
         page.window.close();
@@ -1071,7 +1071,7 @@ async function run() {
         dispatchStorage(page.window, 'hanime1-dl:settings:v1', JSON.stringify({
             concurrency: 2, startGapSec: 3, titleSource: 'h3',
         }));
-        page.document.querySelector('.gm-dl-fab').click();
+        page.document.querySelector('.gm-dl-dock-right [data-act="settings"]').click();
 
         const modal = page.document.querySelector('.gm-dl-modal');
         assert.strictEqual(modal.querySelector('[name="concurrency"]').value, '2');
@@ -1163,7 +1163,7 @@ async function run() {
         const dockPush = page.document.querySelector('.gm-dl-dock-right [data-act="push"]');
         assert.strictEqual(dockPush.hidden, true);
 
-        page.document.querySelector('.gm-dl-fab').click();
+        page.document.querySelector('.gm-dl-dock-right [data-act="settings"]').click();
         const modal = page.document.querySelector('.gm-dl-modal');
         modal.querySelector('[name="pushEnabled"]').value = '1';
         modal.querySelector('[name="pushEndpoint"]').value = '192.168.1.10:10093/';
@@ -1179,7 +1179,7 @@ async function run() {
     });
 
     /* ---------------------------------------------------------------- */
-    await test('右下角设置按钮在播放页/下载页/列表页都存在', () => {
+    await test('右下角「设置」文字按钮在播放页/下载页/列表页都存在', () => {
         const cases = [
             ['watch-100001.html', WATCH_100001],
             ['download-100001.html', DOWNLOAD_100001],
@@ -1187,27 +1187,36 @@ async function run() {
         ];
         cases.forEach(([fixture, url]) => {
             const page = createPage(fixture, url);
-            const fab = page.document.querySelector('.gm-dl-fab');
-            assert.ok(fab, '缺少右下角设置按钮：' + url);
-            assert.strictEqual(fab.getAttribute('aria-label'), '设置');
-            fab.click();
+            const dock = page.document.querySelector('.gm-dl-dock-right');
+            const btn = dock && dock.querySelector('[data-act="settings"]');
+            assert.ok(btn, '缺少右下角「设置」按钮：' + url);
+            assert.strictEqual(btn.textContent, '设置', '设置按钮应为文字形式');
+            assert.strictEqual(page.document.querySelector('.gm-dl-fab'), null, '不应再有圆形浮动按钮');
+            btn.click();
             assert.ok(page.document.querySelector('.gm-dl-modal'), '点击后应打开设置面板：' + url);
             page.window.close();
         });
     });
 
-    await test('列表页工具条不再重复提供设置入口', () => {
+    await test('列表页右下角：本地下载 / 推送到下载服务 / 设置 并排', () => {
         const page = createPage('search-latest-release.html', SEARCH_URL);
         const right = page.document.querySelector('.gm-dl-dock-right');
-        assert.ok(right.querySelector('[data-act="start"]'), '应保留开始下载');
-        assert.strictEqual(right.querySelector('[data-act="settings"]'), null, '工具条里不应再有设置按钮');
-        assert.strictEqual(page.document.querySelectorAll('.gm-dl-fab').length, 1, '设置按钮只应有一个');
+        const start = right.querySelector('[data-act="start"]');
+        const push = right.querySelector('[data-act="push"]');
+        const settings = right.querySelector('[data-act="settings"]');
+
+        assert.strictEqual(start.textContent, '本地下载 (0)');
+        assert.strictEqual(push.textContent, '推送到下载服务 (0)');
+        assert.strictEqual(settings.textContent, '设置');
+        assert.ok(/gm-dl-push/.test(push.className), '推送按钮应使用绿色样式类');
+        assert.strictEqual(right.querySelectorAll('button').length, 3, '右下角应只有三个按钮');
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-fab').length, 0);
         page.window.close();
     });
 
     await test('设置面板包含全部设置项并持久化新增项', () => {
         const page = createPage('search-latest-release.html', SEARCH_URL);
-        page.document.querySelector('.gm-dl-fab').click();
+        page.document.querySelector('.gm-dl-dock-right [data-act="settings"]').click();
         const modal = page.document.querySelector('.gm-dl-modal');
 
         ['concurrency', 'startGapSec', 'saveAs', 'subDir', 'maxQuality', 'titleSource', 'retry',
@@ -1232,7 +1241,7 @@ async function run() {
         assert.deepStrictEqual(saved.requestGap, [300, 900], '间隔应被校正为升序');
         assert.strictEqual(saved.historyLimit, 500);
 
-        page.document.querySelector('.gm-dl-fab').click();
+        page.document.querySelector('.gm-dl-dock-right [data-act="settings"]').click();
         const again = page.document.querySelector('.gm-dl-modal');
         assert.strictEqual(again.querySelector('[name="cacheTTL"]').value, '30', '应回显分钟数');
         assert.strictEqual(again.querySelector('[name="requestGapMin"]').value, '300');
@@ -1249,7 +1258,7 @@ async function run() {
                 }));
             },
         });
-        page.document.querySelector('.gm-dl-fab').click();
+        page.document.querySelector('.gm-dl-dock-right [data-act="settings"]').click();
         const modal = page.document.querySelector('.gm-dl-modal');
         assert.strictEqual(modal.querySelector('[name="cacheTTL"]').value, '60');
 
@@ -1266,10 +1275,102 @@ async function run() {
         assert.strictEqual(stored.cacheTTL, 10 * 60000, '保存后写入默认值');
         assert.strictEqual(stored.historyLimit, 2000);
 
-        page.document.querySelector('.gm-dl-fab').click();
+        page.document.querySelector('.gm-dl-dock-right [data-act="settings"]').click();
         const reopened = page.document.querySelector('.gm-dl-modal');
         reopened.querySelector('.gm-dl-cancel').click();
         assert.strictEqual(page.document.querySelector('.gm-dl-modal'), null, '关闭按钮应关闭面板');
+        page.window.close();
+    });
+
+    /* ---------------------------------------------------------------- */
+    console.log('\n[12] 下载服务双向同步');
+
+    await test('同步服务端「已下载」记录到本地并让卡片变灰', async () => {
+        const calls = [];
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            pushSettings: true,
+            pushImpl: (config) => {
+                calls.push({ method: config.method, url: config.url });
+                if (/\/api\/sync$/.test(config.url)) {
+                    setTimeout(() => config.onload({
+                        status: 200,
+                        responseText: JSON.stringify({
+                            ok: true,
+                            downloaded: [{
+                                videoId: '100101',
+                                title: 'サンプル作品 01',
+                                fileName: 'サンプル作品 01 [1080p].mp4',
+                                at: '2026-01-01T00:00:00.000Z',
+                                source: 'nas',
+                            }],
+                        }),
+                    }), 0);
+                    return;
+                }
+                setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true}' }), 0);
+            },
+        });
+
+        await waitFor(() => {
+            const card = page.document.querySelector('[data-gm-video="100101"]');
+            return card && card.classList.contains('gm-dl-downloaded');
+        }, '服务端已下载记录应同步为已下载');
+
+        const history = JSON.parse(page.window.localStorage.getItem(HISTORY_KEY) || '{}');
+        assert.ok(history['100101'], '本地记录应补上该视频');
+        assert.strictEqual(history['100101'].source, 'nas');
+        assert.strictEqual(history['100101'].fileName, 'サンプル作品 01 [1080p].mp4');
+        assert.ok(calls.some((c) => /\/api\/sync$/.test(c.url)), '应请求 /api/sync');
+        assert.strictEqual(
+            page.document.querySelector('[data-gm-video="100101"] .gm-dl-badge').textContent,
+            '已下载'
+        );
+        page.window.close();
+    });
+
+    await test('其它标签页持有同步锁时本页不重复请求', async () => {
+        const calls = [];
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            pushSettings: true,
+            mutate: (doc, win) => {
+                win.localStorage.setItem('hanime1-dl:sync:v1', JSON.stringify({ tab: 'other-tab', at: Date.now() }));
+            },
+            pushImpl: (config) => {
+                calls.push(config.url);
+                setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true,"downloaded":[]}' }), 0);
+            },
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 2200));
+        assert.strictEqual(calls.length, 0, '别的标签页持有锁时不应发请求：' + JSON.stringify(calls));
+        page.window.close();
+    });
+
+    await test('本地下载记录会回传下载服务（双向同步）', async () => {
+        const puts = [];
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            pushSettings: true,
+            autoComplete: true,
+            pushImpl: (config) => {
+                if (config.method === 'PUT' && /\/api\/state$/.test(config.url)) {
+                    puts.push(JSON.parse(config.data || '{}'));
+                    setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true,"added":1}' }), 0);
+                    return;
+                }
+                setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true,"downloaded":[]}' }), 0);
+            },
+        });
+
+        const card = videoCards(page.document)[0];
+        const id = card.getAttribute('data-gm-video');
+        card.querySelector('.gm-dl-btn').click();
+        await waitFor(() => page.downloads.length === 1, '开始本地下载');
+
+        await waitFor(() => puts.length > 0, '应回传 PUT /api/state');
+        const payload = puts[0].downloaded || {};
+        assert.ok(payload[id], '回传记录应包含刚下载的视频：' + JSON.stringify(payload));
+        assert.ok(payload[id].fileName, '回传记录应带文件名');
+        assert.ok(payload[id].at, '回传记录应带时间');
         page.window.close();
     });
 

@@ -45,6 +45,7 @@ function loadParsers() {
             formatPercent: formatPercent,
             progressValue: progressValue,
             normalizeSettings: normalizeSettings,
+            mergeSyncedHistory: mergeSyncedHistory,
             addHistoryEntry: addHistoryEntry
         };
     `)();
@@ -490,6 +491,31 @@ test('normalizeSettings 处理缓存时长/请求间隔/记录上限', () => {
     // 间隔倒序自动交换，非法值回退默认
     assert.deepStrictEqual(P.normalizeSettings({ requestGap: ['900', '300'] }, defaults).requestGap, [300, 900]);
     assert.deepStrictEqual(P.normalizeSettings({ requestGap: 'x' }, defaults).requestGap, [400, 900]);
+});
+
+test('mergeSyncedHistory 合并服务端已下载记录（只增不改）', () => {
+    const local = { '100001': { title: 'L', at: 5, source: 'local' } };
+    const remote = [
+        { videoId: '100001', title: 'R1', at: '2026-01-01T00:00:00.000Z', source: 'nas' },
+        { videoId: '100002', title: 'R2', fileName: 'R2.mp4', at: '2026-01-02T00:00:00.000Z', source: 'nas' },
+        { videoId: '', title: 'bad' },
+        null,
+    ];
+
+    const merged = P.mergeSyncedHistory(local, remote, 999);
+    assert.deepStrictEqual(merged.added, ['100002'], '只应补入缺失的记录');
+    assert.strictEqual(merged.history['100001'].title, 'L', '已存在条目不应被覆盖');
+    assert.strictEqual(merged.history['100002'].source, 'nas');
+    assert.strictEqual(merged.history['100002'].fileName, 'R2.mp4');
+    assert.strictEqual(merged.history['100002'].at, Date.parse('2026-01-02T00:00:00.000Z'));
+
+    // 时间非法时回退到传入的 now
+    assert.strictEqual(
+        P.mergeSyncedHistory({}, [{ videoId: '100003', at: 'bad' }], 12345).history['100003'].at,
+        12345
+    );
+    // 空输入
+    assert.deepStrictEqual(P.mergeSyncedHistory(null, null, 1), { history: {}, added: [] });
 });
 
 test('addHistoryEntry 去重，重复下载更新为最新记录', () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      5.1.0
+// @version      5.2.0
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -38,6 +38,7 @@
         pushEnabled: false,         // 是否启用「推送到 NAS」
         pushEndpoint: '',           // NAS 服务地址，例如 http://192.168.1.10:10093
         pushApiKey: '',             // 服务端 API Key（data/api-key.txt）
+        syncEnabled: true,          // 与下载服务自动同步「已下载」记录（服务端 ↔ 浏览器）
         cacheTTL: 10 * 60 * 1000,   // 直链缓存时长（直链签名约 24 小时过期）
         requestGap: [400, 900],     // 列表页解析请求间隔（毫秒，随机取值，避免限流）
         historyLimit: 2000,         // localStorage 中最多保留的已下载记录条数
@@ -350,6 +351,7 @@
             pushEnabled: src.pushEnabled != null ? !!src.pushEnabled : !!base.pushEnabled,
             pushEndpoint: normalizePushEndpoint(src.pushEndpoint != null ? src.pushEndpoint : base.pushEndpoint),
             pushApiKey: String(src.pushApiKey != null ? src.pushApiKey : (base.pushApiKey || '')).trim(),
+            syncEnabled: src.syncEnabled != null ? !!src.syncEnabled : (base.syncEnabled !== false),
             cacheTTL: int(src.cacheTTL, base.cacheTTL != null ? base.cacheTTL : CONFIG.cacheTTL, 60 * 1000, 24 * 60 * 60 * 1000),
             requestGap: [gapMin, gapMax],
             historyLimit: int(src.historyLimit, base.historyLimit != null ? base.historyLimit : CONFIG.historyLimit, 100, 20000),
@@ -398,6 +400,34 @@
             referer: data.referer || 'https://hanime1.me/',
             source: 'hanime1-userscript',
         };
+    }
+    /**
+     * 把下载服务返回的已下载列表并入本地记录：已存在的条目保持不动（本地记录的
+     * 文件名/时间更可信），只补充缺失的；条目带 source 标记来源（nas / browser）。
+     * @returns {{history:Object, added:string[]}}
+     */
+    function mergeSyncedHistory(history, list, now) {
+        var out = {};
+        var base = history || {};
+        Object.keys(base).forEach(function (id) { out[id] = base[id]; });
+
+        var added = [];
+        (list || []).forEach(function (item) {
+            if (!item) return;
+            var id = String(item.videoId || '').trim();
+            if (!id || out[id]) return;
+            var at = Date.parse(item.at);
+            out[id] = {
+                title: String(item.title || ''),
+                fileName: String(item.fileName || ''),
+                quality: parseInt(item.quality, 10) || 0,
+                at: isNaN(at) ? (now || Date.now()) : at,
+                source: String(item.source || 'nas'),
+            };
+            added.push(id);
+        });
+
+        return { history: out, added: added };
     }
     // ==GM-TEST-END==
 
@@ -496,8 +526,10 @@
             fileName: (info && info.fileName) || '',
             quality: (info && info.quality) || 0,
             at: Date.now(),
+            source: (info && info.source) || 'local',
         }, getSettings().historyLimit);
         writeStorage(STORAGE_HISTORY, historyCache);
+        scheduleStateUpload();
     }
 
     function clearHistory() {
@@ -709,7 +741,7 @@
 .gm-watch-inner i.material-icons{font-size:18px !important;line-height:18px !important;height:18px !important;display:inline-block;vertical-align:middle !important;margin:0 4px 0 0 !important;padding:0 !important;position:static !important;top:auto !important;left:auto !important;transform:none !important}
 .gm-watch-btn[data-state="done"] .gm-watch-inner{background-color:#28a745 !important}
 .gm-watch-btn[data-state="error"] .gm-watch-inner{background-color:#dc3545 !important}
-.gm-push-inner{background-color:#17a2b8 !important}
+.gm-push-inner{background-color:#28a745 !important}
 .gm-push-btn[data-state="done"] .gm-push-inner{background-color:#28a745 !important}
 .gm-push-btn[data-state="error"] .gm-push-inner{background-color:#dc3545 !important}
 
@@ -762,7 +794,7 @@
 /* ---- 底部工具条 ---- */
 .gm-dl-dock{position:fixed;bottom:16px;z-index:2147482000;display:flex;align-items:center;gap:8px;background:rgba(20,20,20,.95);color:#fff;border-radius:10px;padding:8px 10px;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 .gm-dl-dock-left{left:16px}
-.gm-dl-dock-right{right:16px;bottom:72px}
+.gm-dl-dock-right{right:16px}
 .gm-dl-dock button{background:#2f2f2f;color:#eaeaea;border:1px solid #444;border-radius:6px;padding:6px 12px;font-size:12px;cursor:pointer;font-family:inherit}
 .gm-dl-dock button:hover{background:#3a3a3a}
 .gm-dl-dock .gm-dl-start{background:#007bff;border-color:#007bff}
@@ -770,10 +802,10 @@
 .gm-dl-dock .gm-dl-start[disabled]{opacity:.45;cursor:not-allowed}
 .gm-dl-dock .gm-dl-count{color:#a9a9a9;margin-left:2px}
 
-/* ---- 右下角设置按钮（所有页面常驻）---- */
-.gm-dl-fab{position:fixed;right:16px;bottom:16px;z-index:2147482100;display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border-radius:50%;border:1px solid #007bff;background:#007bff;color:#fff;font-size:20px;line-height:1;cursor:pointer;font-family:inherit;box-shadow:0 6px 20px rgba(0,0,0,.45)}
-.gm-dl-fab:hover{background:#0b8df0}
-.gm-dl-fab:focus-visible{outline:2px solid #fff;outline-offset:2px}
+/* ---- 右下角设置按钮（与下载按钮并排，文字形式）---- */
+.gm-dl-dock .gm-dl-push{background:#28a745;border-color:#28a745;color:#fff}
+.gm-dl-dock .gm-dl-push:hover{background:#2fbf52}
+.gm-dl-dock .gm-dl-push[disabled]{opacity:.45;cursor:not-allowed}
 
 /* ---- 设置弹窗 ---- */
 .gm-dl-mask{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:2147483100;display:flex;align-items:center;justify-content:center}
@@ -1155,17 +1187,21 @@
         return !!(settings.pushEnabled && settings.pushEndpoint);
     }
 
-    function pushVideo(payload) {
+    /** 统一的服务端请求（GM_xmlhttpRequest 绕过 CORS / 混合内容限制，回退 fetch） */
+    function serverRequest(method, pathname, payload) {
         return new Promise(function (resolve, reject) {
             var settings = getSettings();
-            if (!settings.pushEnabled) return reject(new Error('推送未启用'));
-            if (!settings.pushEndpoint) return reject(new Error('未配置 NAS 地址'));
-            if (!payload || !payload.url) return reject(new Error('直链为空'));
+            if (!settings.pushEnabled) return reject(new Error('下载服务未启用'));
+            if (!settings.pushEndpoint) return reject(new Error('未配置下载服务地址'));
 
-            var endpoint = settings.pushEndpoint + '/api/tasks';
-            var headers = { 'Content-Type': 'application/json' };
+            var url = settings.pushEndpoint + pathname;
+            var headers = {};
+            var body = null;
+            if (payload != null) {
+                headers['Content-Type'] = 'application/json';
+                body = JSON.stringify(payload);
+            }
             if (settings.pushApiKey) headers['X-API-Key'] = settings.pushApiKey;
-            var body = JSON.stringify(payload);
 
             function handle(status, text) {
                 var data = {};
@@ -1179,24 +1215,32 @@
 
             if (typeof GM_xmlhttpRequest === 'function') {
                 GM_xmlhttpRequest({
-                    method: 'POST',
-                    url: endpoint,
+                    method: method,
+                    url: url,
                     headers: headers,
                     data: body,
                     timeout: 20000,
                     onload: function (res) { handle(res.status, res.responseText); },
-                    onerror: function () { reject(new Error('无法连接 NAS')); },
-                    ontimeout: function () { reject(new Error('推送超时')); },
+                    onerror: function () { reject(new Error('无法连接下载服务')); },
+                    ontimeout: function () { reject(new Error('请求超时')); },
                 });
                 return;
             }
 
-            fetch(endpoint, { method: 'POST', headers: headers, body: body })
+            fetch(url, { method: method, headers: headers, body: body })
                 .then(function (res) {
                     return res.text().then(function (text) { handle(res.status, text); });
                 })
-                .catch(function () { reject(new Error('无法连接 NAS')); });
+                .catch(function () { reject(new Error('无法连接下载服务')); });
         });
+    }
+
+    function pushVideo(payload) {
+        var settings = getSettings();
+        if (!settings.pushEnabled) return Promise.reject(new Error('推送未启用'));
+        if (!settings.pushEndpoint) return Promise.reject(new Error('未配置下载服务地址'));
+        if (!payload || !payload.url) return Promise.reject(new Error('直链为空'));
+        return serverRequest('POST', '/api/tasks', payload);
     }
 
     /** 未配置推送时隐藏所有推送入口 */
@@ -1208,6 +1252,129 @@
         if (dockBtn) dockBtn.hidden = !enabled;
     }
 
+
+    /* =====================================================================
+     * 五·三、与下载服务双向同步
+     *   服务端 → 前端：GET /api/sync 拉「已下载/下载中」，合并进本地记录（列表页变灰）
+     *   前端 → 服务端：PUT /api/state 上传本机下载记录，供其它设备/服务端对账
+     *   多标签页：短锁选主 + localStorage 变更事件，同一时刻只有一个标签页真正轮询
+     * ===================================================================== */
+    var SYNC_LOCK_KEY = 'hanime1-dl:sync:v1';
+    var SYNC_INTERVAL_MS = 20 * 1000;
+    var SYNC_STATE_UPLOAD_MS = 1200;
+    var syncTimer = null;
+    var syncInFlight = false;
+    var stateUploadTimer = null;
+
+    function syncConfigured() {
+        var settings = getSettings();
+        return !!(settings.pushEnabled && settings.pushEndpoint && settings.syncEnabled !== false);
+    }
+
+    /** 抢本轮同步锁：避免多标签页同时轮询同一个服务端 */
+    function acquireSyncLock() {
+        var now = Date.now();
+        var lock = readStorage(SYNC_LOCK_KEY, null) || {};
+        if (lock.tab && lock.tab !== TAB_ID && lock.at && (now - lock.at) < SYNC_INTERVAL_MS) return false;
+        writeStorage(SYNC_LOCK_KEY, { tab: TAB_ID, at: now });
+        return true;
+    }
+
+    /** 拉取服务端已下载记录并合并进本地（只增不改），返回新增条数 */
+    function syncServerDownloads(options) {
+        var opts = options || {};
+        if (!syncConfigured()) return Promise.resolve(0);
+        if (syncInFlight) return Promise.resolve(0);
+        if (!opts.force && !acquireSyncLock()) return Promise.resolve(0);
+
+        syncInFlight = true;
+        return serverRequest('GET', '/api/sync')
+            .then(function (data) {
+                var merged = mergeSyncedHistory(getHistory(), (data && data.downloaded) || [], Date.now());
+                if (!merged.added.length) return 0;
+                historyCache = merged.history;
+                writeStorage(STORAGE_HISTORY, historyCache);
+                refreshDownloadedCards();
+                uncheckSyncedCards(merged.added);
+                updateDockState();
+                toast('已同步 ' + merged.added.length + ' 条下载服务记录');
+                return merged.added.length;
+            })
+            .catch(function (err) {
+                console.warn('[Hanime1 下载助手] 同步下载服务失败', err);
+                return 0;
+            })
+            .then(function (count) {
+                syncInFlight = false;
+                return count;
+            });
+    }
+
+    /** 推送后 4s / 12s 各对账一次，服务端下载完就能尽快变灰 */
+    function scheduleServerSync() {
+        if (!syncConfigured()) return;
+        setTimeout(function () { syncServerDownloads({ force: true }); }, 4000);
+        setTimeout(function () { syncServerDownloads({ force: true }); }, 12000);
+    }
+
+    function startSyncLoop() {
+        if (syncTimer || !syncConfigured()) return;
+        setTimeout(function () { syncServerDownloads(); }, 1500);
+        syncTimer = setInterval(function () {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            syncServerDownloads();
+        }, SYNC_INTERVAL_MS);
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) syncServerDownloads();
+        });
+    }
+
+    /** 刚被服务端标记完成、仍被勾选的卡片取消勾选 */
+    function uncheckSyncedCards(ids) {
+        if (!ids || !ids.length) return;
+        var wanted = {};
+        ids.forEach(function (id) { wanted[id] = true; });
+        Array.prototype.forEach.call(document.querySelectorAll(CARD_SELECTOR), function (card) {
+            var id = card.getAttribute(HISTORY_BTN_ATTR);
+            if (id && wanted[id]) setCardSelected(card, false);
+        });
+    }
+
+    /** 本机（非服务端）下载记录快照：只上传最近的若干条，避免请求过大 */
+    function localStateSnapshot(limit) {
+        var history = getHistory();
+        var ids = Object.keys(history).filter(function (id) {
+            return history[id] && history[id].source !== 'nas';
+        });
+        ids.sort(function (a, b) {
+            return ((history[b] && history[b].at) || 0) - ((history[a] && history[a].at) || 0);
+        });
+        var map = {};
+        ids.slice(0, limit || 300).forEach(function (id) {
+            var item = history[id] || {};
+            map[id] = {
+                title: String(item.title || ''),
+                fileName: String(item.fileName || ''),
+                at: new Date(item.at || Date.now()).toISOString(),
+            };
+        });
+        return map;
+    }
+
+    /** 本机下载记录变更后，防抖上传给服务端（双向同步的另一半） */
+    function scheduleStateUpload() {
+        if (!syncConfigured()) return;
+        if (stateUploadTimer) clearTimeout(stateUploadTimer);
+        stateUploadTimer = setTimeout(function () {
+            stateUploadTimer = null;
+            var map = localStateSnapshot();
+            if (!Object.keys(map).length) return;
+            serverRequest('PUT', '/api/state', { downloaded: map })
+                .catch(function (err) {
+                    console.warn('[Hanime1 下载助手] 上传本地记录失败', err);
+                });
+        }, SYNC_STATE_UPLOAD_MS);
+    }
 
     /* =====================================================================
      * 六、标题提取：来源可在设置中配置（默认 <title>，可切 og:title / #shareBtn-title）
@@ -1286,16 +1453,16 @@
         if (original) wrapper.insertBefore(btn, original.nextSibling);
         else wrapper.appendChild(btn);
 
-        // 「推送 NAS」按钮（未配置时隐藏）
+        // 「推送到下载服务」按钮（未配置时隐藏）
         var pushBtn = document.createElement('a');
         pushBtn.className = 'single-icon-wrapper gm-push-btn';
         pushBtn.href = 'javascript:void(0)';
         pushBtn.setAttribute('data-state', 'idle');
-        pushBtn.title = '推送到 NAS：由服务端下载、去广告并重置文件时间';
+        pushBtn.title = '推送到下载服务：由 NAS 服务端下载、去广告并重置文件时间';
         pushBtn.innerHTML =
             '<div class="video-show-action-btn default no-select single-icon-outlier gm-watch-inner gm-push-inner">' +
             '<i class="material-icons">cloud_upload</i>' +
-            '<span class="gm-push-label">推送 NAS</span></div>';
+            '<span class="gm-push-label">推送到下载服务</span></div>';
 
         var pushLabel = pushBtn.querySelector('.gm-push-label');
         wrapper.insertBefore(pushBtn, btn.nextSibling);
@@ -1321,7 +1488,8 @@
                 .then(function () {
                     pushBtn.setAttribute('data-state', 'done');
                     if (pushLabel) pushLabel.textContent = '已推送';
-                    toast('已推送到 NAS：' + title);
+                    toast('已推送到下载服务：' + title);
+                    scheduleServerSync();
                 })
                 .catch(function (err) {
                     pushBtn.setAttribute('data-state', 'error');
@@ -1657,47 +1825,40 @@
     }
 
 
-    /* ---- 右下角设置按钮：所有页面常驻（播放页/下载页/列表页）---- */
-    function ensureSettingsFab() {
-        if (document.querySelector('.gm-dl-fab')) return;
-        var host = document.body || document.documentElement;
-        if (!host) return;
-        var fab = document.createElement('button');
-        fab.type = 'button';
-        fab.className = 'gm-dl-fab';
-        fab.title = '设置';
-        fab.setAttribute('aria-label', '设置');
-        fab.textContent = '\u2699';
-        fab.addEventListener('click', openSettings);
-        host.appendChild(fab);
-    }
-
-    /* ---- 底部工具条：左下角全选/取消，右下角开始下载/推送 ---- */
-    function ensureDocks() {
-        if (document.querySelector('.gm-dl-dock-left')) return;
+    /* ---- 底部工具条：左下角全选/取消；右下角 本地下载 / 推送到下载服务 / 设置 ---- */
+    function ensureDocks(mode) {
+        var single = mode === 'single';
+        if (document.querySelector('.gm-dl-dock-right')) return;
         if (!document.body) return;
 
-        var left = document.createElement('div');
-        left.className = 'gm-dl-dock gm-dl-dock-left';
-        left.innerHTML =
-            '<button type="button" data-act="select-undownloaded">全选未下载</button>' +
-            '<button type="button" data-act="clear">取消全选</button>' +
-            '<span class="gm-dl-count">已选 0</span>';
+        var left = null;
+        if (!single) {
+            left = document.createElement('div');
+            left.className = 'gm-dl-dock gm-dl-dock-left';
+            left.innerHTML =
+                '<button type="button" data-act="select-undownloaded">全选未下载</button>' +
+                '<button type="button" data-act="clear">取消全选</button>' +
+                '<span class="gm-dl-count">已选 0</span>';
+        }
 
         var right = document.createElement('div');
         right.className = 'gm-dl-dock gm-dl-dock-right';
-        right.innerHTML =
-            '<button type="button" class="gm-dl-start" data-act="start" disabled>开始下载 (0)</button>' +
-            '<button type="button" data-act="push" hidden>推送 (0)</button>';
+        right.innerHTML = single
+            ? '<button type="button" data-act="settings">设置</button>'
+            : '<button type="button" class="gm-dl-start" data-act="start" disabled>本地下载 (0)</button>' +
+              '<button type="button" class="gm-dl-push" data-act="push" hidden>推送到下载服务 (0)</button>' +
+              '<button type="button" data-act="settings">设置</button>';
 
-        document.body.appendChild(left);
+        if (left) {
+            document.body.appendChild(left);
+            left.querySelector('[data-act="select-undownloaded"]').addEventListener('click', selectUndownloaded);
+            left.querySelector('[data-act="clear"]').addEventListener('click', clearSelection);
+            right.querySelector('[data-act="start"]').addEventListener('click', startBatchDownload);
+            right.querySelector('[data-act="push"]').addEventListener('click', startBatchPush);
+        }
+        right.querySelector('[data-act="settings"]').addEventListener('click', openSettings);
+
         document.body.appendChild(right);
-
-        left.querySelector('[data-act="select-undownloaded"]').addEventListener('click', selectUndownloaded);
-        left.querySelector('[data-act="clear"]').addEventListener('click', clearSelection);
-        right.querySelector('[data-act="start"]').addEventListener('click', startBatchDownload);
-        right.querySelector('[data-act="push"]').addEventListener('click', startBatchPush);
-
         updateDockState();
     }
 
@@ -1753,13 +1914,13 @@
 
         var start = document.querySelector('.gm-dl-dock-right .gm-dl-start');
         if (start) {
-            start.textContent = '开始下载 (' + count + ')';
+            start.textContent = '本地下载 (' + count + ')';
             start.disabled = count === 0;
         }
 
         var push = document.querySelector('.gm-dl-dock-right [data-act="push"]');
         if (push) {
-            push.textContent = '推送 (' + count + ')';
+            push.textContent = '推送到下载服务 (' + count + ')';
             push.disabled = count === 0;
         }
         refreshPushUi();
@@ -1783,6 +1944,7 @@
         function next() {
             if (!queue.length) {
                 toast('推送完成：成功 ' + done + ' / 失败 ' + failed + '（共 ' + total + '）', failed ? 'error' : 'info');
+                if (done > 0) scheduleServerSync();
                 return;
             }
 
@@ -1903,6 +2065,12 @@
             '<input id="gm-set-endpoint" type="text" name="pushEndpoint" placeholder="http://192.168.1.10:10093" value="' + escapeAttr(s.pushEndpoint) + '"></div>' +
             '<div class="gm-dl-field"><label for="gm-set-pushkey">API Key</label>' +
             '<input id="gm-set-pushkey" type="text" name="pushApiKey" placeholder="服务端 data/api-key.txt" value="' + escapeAttr(s.pushApiKey) + '"></div>' +
+            '<div class="gm-dl-field"><label for="gm-set-sync">自动同步记录</label>' +
+            '<select id="gm-set-sync" name="syncEnabled">' +
+            '<option value="1">开启（推荐）</option><option value="0">关闭</option>' +
+            '</select></div>' +
+            '<div class="gm-dl-hint">开启后：服务端下载完成会自动把视频标记为「已下载」（跨设备/多标签页生效）；' +
+            '本机下载记录也会回传服务端对账。</div>' +
             '<div class="gm-dl-hint">开启后：播放页会出现「推送 NAS」，列表页右下角出现「推送 (N)」。' +
             '由 NAS 服务端下载、ffmpeg 去广告元数据并把文件时间改为当前时间。</div>' +
             '<div class="gm-dl-modal-actions">' +
@@ -1929,6 +2097,7 @@
             mask.querySelector('[name="pushEnabled"]').value = v.pushEnabled ? '1' : '0';
             mask.querySelector('[name="pushEndpoint"]').value = v.pushEndpoint;
             mask.querySelector('[name="pushApiKey"]').value = v.pushApiKey;
+            mask.querySelector('[name="syncEnabled"]').value = v.syncEnabled ? '1' : '0';
         }
 
         fillForm(s);
@@ -1975,12 +2144,15 @@
                 pushEnabled: mask.querySelector('[name="pushEnabled"]').value === '1',
                 pushEndpoint: mask.querySelector('[name="pushEndpoint"]').value,
                 pushApiKey: mask.querySelector('[name="pushApiKey"]').value,
+                syncEnabled: mask.querySelector('[name="syncEnabled"]').value === '1',
             });
             close();
             toast('设置已保存：同时 ' + next.concurrency + ' 个 · 间隔 ' + next.startGapSec + 's');
             pumpScheduler();
             refreshPushUi();
             updateDockState();
+            startSyncLoop();
+            syncServerDownloads({ force: true });
         });
     }
 
@@ -1993,21 +2165,23 @@
         var path = location.pathname;
         if (path === '/watch') {
             injectStyles();
-            ensureSettingsFab();
+            ensureDocks('single');
+            startSyncLoop();
             setupWatchPage();
             refreshPushUi();
             return;
         }
         if (path === '/download') {
             injectStyles();
-            ensureSettingsFab();
+            ensureDocks('single');
+            startSyncLoop();
             setupDownloadPage();
             return;
         }
         if (document.querySelector(CARD_SELECTOR)) {
             injectStyles();
-            ensureSettingsFab();
             setupListPage();
+            startSyncLoop();
         }
     }
 

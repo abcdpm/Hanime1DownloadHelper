@@ -8,6 +8,8 @@
  *   DELETE /api/tasks/:id        取消任务（?remove=1 同时删除记录）
  *   POST   /api/tasks/:id/retry  重试
  *   GET    /api/logs             运行日志
+ *   GET    /api/sync             同步：服务端已完成任务 + 浏览器本地记录（油猴脚本回填用）
+ *   PUT    /api/state            合并浏览器上传的本地下载记录（双向同步）
  *   GET    /api/config           配置快照（不含 API Key）
  *   PUT    /api/config           修改配置
  *   GET    /                     管理页面
@@ -58,7 +60,7 @@ function buildTaskRecord(input) {
 }
 
 function createHandler(ctx) {
-    const { config, store, queue, logger, keys } = ctx;
+    const { config, store, queue, logger, keys, state } = ctx;
 
     return async function handler(req, res) {
         const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
@@ -200,6 +202,70 @@ function createHandler(ctx) {
                     sendJson(res, 200, { ok: true, cancelled: removed, task: store.get(id) });
                     return;
                 }
+            }
+
+            // ---------- 同步：已下载 / 下载中（油猴脚本回填本地记录） ----------
+            if (req.method === 'GET' && pathname === '/api/sync') {
+                const tasks = store.list({ limit: 5000 });
+                const downloaded = [];
+                const downloading = [];
+                const seen = {};
+
+                tasks.forEach((task) => {
+                    if (!task.videoId) return;
+                    if (task.status === 'done') {
+                        if (seen[task.videoId]) return;
+                        seen[task.videoId] = true;
+                        downloaded.push({
+                            videoId: task.videoId,
+                            title: task.title,
+                            fileName: task.fileName,
+                            at: task.finishedAt || task.updatedAt || task.createdAt,
+                            source: 'nas',
+                        });
+                    } else if (ACTIVE_STATUS.indexOf(task.status) !== -1) {
+                        downloading.push({
+                            videoId: task.videoId,
+                            title: task.title,
+                            percent: task.percent || 0,
+                        });
+                    }
+                });
+
+                if (state) {
+                    state.list().forEach((item) => {
+                        if (!item || !item.videoId || seen[item.videoId]) return;
+                        seen[item.videoId] = true;
+                        downloaded.push(item);
+                    });
+                }
+
+                sendJson(res, 200, {
+                    ok: true,
+                    downloaded,
+                    downloading,
+                    counts: { downloaded: downloaded.length, downloading: downloading.length },
+                    time: nowIso(),
+                });
+                return;
+            }
+
+            // ---------- 浏览器本地记录回传（合并，不删除服务端已有数据） ----------
+            if ((req.method === 'PUT' || req.method === 'POST') && pathname === '/api/state') {
+                const body = await readJsonBody(req);
+                const map = (body && body.downloaded) ||
+                    (body && body.state && body.state.downloaded) || null;
+                if (!map || typeof map !== 'object' || Array.isArray(map)) {
+                    sendJson(res, 400, { error: 'downloaded 必须是 { videoId: {...} } 对象' });
+                    return;
+                }
+                if (Object.keys(map).length > 2000) {
+                    sendJson(res, 400, { error: '单次最多同步 2000 条记录' });
+                    return;
+                }
+                const added = state ? state.mergeDownloaded(map) : 0;
+                sendJson(res, 200, { ok: true, added, total: state ? state.count() : 0 });
+                return;
             }
 
             // ---------- 日志 ----------
