@@ -1,0 +1,14 @@
+{
+  "name": "hanime1-download-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hanime1 NAS 接收服务：油猴脚本推送直链 → 服务端下载 → ffmpeg 处理（去元数据广告/裁剪）→ 文件时间重置为当前时间",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/run-tests.js"
+  },
+  "engines": {
+    "node": ">=18.17.0"
+  }
+}

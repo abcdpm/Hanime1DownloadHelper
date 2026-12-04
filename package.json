@@ -1,10 +1,12 @@
 {
   "name": "hanime1-download-helper",
-  "version": "4.2.3",
+  "version": "5.0.0",
   "private": true,
   "description": "Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）",
   "scripts": {
-    "test": "node tests/parser.test.js && node tests/dom.test.js"
+    "test": "node tests/parser.test.js && node tests/dom.test.js && node server/test/run-tests.js",
+    "test:userscript": "node tests/parser.test.js && node tests/dom.test.js",
+    "test:server": "node server/test/run-tests.js"
   },
   "devDependencies": {
     "jsdom": "^31.0.0"

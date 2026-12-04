@@ -91,6 +91,20 @@ function createPage(sampleFile, url, options) {
         };
     }
 
+    const pushRequests = [];
+    window.GM_xmlhttpRequest = function (config) {
+        pushRequests.push(config);
+        if (typeof opts.pushImpl === 'function') {
+            opts.pushImpl(config, window);
+            return;
+        }
+        setTimeout(function () {
+            if (typeof config.onload === 'function') {
+                config.onload({ status: 200, responseText: JSON.stringify({ ok: true, created: ['t1'], skipped: [] }) });
+            }
+        }, 0);
+    };
+
     window.fetch = function (target) {
         const href = String(target);
         fetched.push(href);
@@ -108,6 +122,15 @@ function createPage(sampleFile, url, options) {
         return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(html) });
     };
 
+    if (opts.pushSettings) {
+        window.localStorage.setItem('hanime1-dl:settings:v1', JSON.stringify({
+            pushEnabled: true,
+            pushEndpoint: 'http://nas.local:10093',
+            pushApiKey: 'k1',
+            __v: 2,
+        }));
+    }
+
     if (typeof opts.mutate === 'function') opts.mutate(window.document, window);
 
     const evalTimes = opts.evalTimes || 1;
@@ -123,6 +146,7 @@ function createPage(sampleFile, url, options) {
         fetched: fetched,
         opened: opened,
         anchorClicks: anchorClicks,
+        pushRequests: pushRequests,
     };
 }
 
@@ -1053,6 +1077,104 @@ async function run() {
         assert.strictEqual(modal.querySelector('[name="concurrency"]').value, '2');
         assert.strictEqual(modal.querySelector('[name="startGapSec"]').value, '3');
         assert.strictEqual(modal.querySelector('[name="titleSource"]').value, 'h3');
+        page.window.close();
+    });
+
+    /* ---------------------------------------------------------------- */
+    console.log('\n[11] 推送到 NAS');
+
+    await test('未配置推送时隐藏播放页/列表页的推送入口', () => {
+        const watch = createPage('watch-100002.html', WATCH_100002);
+        const pushBtn = watch.document.querySelector('.gm-push-btn');
+        assert.ok(pushBtn, '应注入推送按钮（未配置时隐藏）');
+        assert.strictEqual(pushBtn.hidden, true);
+
+        const list = createPage('search-latest-release.html', SEARCH_URL);
+        const dockPush = list.document.querySelector('.gm-dl-dock-right [data-act="push"]');
+        assert.ok(dockPush, '列表页应有推送按钮');
+        assert.strictEqual(dockPush.hidden, true);
+        watch.window.close();
+        list.window.close();
+    });
+
+    await test('播放页推送：POST 直链 + 详情页标题到 NAS', async () => {
+        const page = createPage('watch-100002.html', WATCH_100002, { pushSettings: true });
+        const pushBtn = page.document.querySelector('.gm-push-btn');
+        assert.strictEqual(pushBtn.hidden, false, '配置后应显示推送按钮');
+
+        click(page.window, pushBtn);
+        await waitFor(() => page.pushRequests.length === 1, '发起推送请求');
+
+        const req = page.pushRequests[0];
+        assert.strictEqual(req.method, 'POST');
+        assert.strictEqual(req.url, 'http://nas.local:10093/api/tasks');
+        assert.strictEqual(req.headers['X-API-Key'], 'k1');
+        assert.strictEqual(req.headers['Content-Type'], 'application/json');
+
+        const body = JSON.parse(req.data);
+        assert.strictEqual(body.url, 'https://vdownload.example.invalid/100002-2160p.mp4?secure=fixture-token-2160,4102444800');
+        assert.strictEqual(body.quality, 2160);
+        assert.strictEqual(body.title, '[SampleMaker] サンプル作品 B (Animation/Ver.2) 第1話');
+        assert.strictEqual(body.fileName, '[SampleMaker] サンプル作品 B (Animation_Ver.2) 第1話 [2160p].mp4');
+        assert.strictEqual(body.source, 'hanime1-userscript');
+
+        await waitFor(() => pushBtn.getAttribute('data-state') === 'done', '推送完成');
+        assert.strictEqual(pushBtn.querySelector('.gm-push-label').textContent, '已推送');
+        assert.strictEqual(page.downloads.length, 0, '推送不应触发本地下载');
+        page.window.close();
+    });
+
+    await test('列表页批量推送：逐个解析直链并使用详情页标题', async () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, { pushSettings: true });
+        const cards = videoCards(page.document);
+        setChecked(page.window, cards[0].querySelector('.gm-dl-check'), true);
+        setChecked(page.window, cards[1].querySelector('.gm-dl-check'), true);
+
+        page.document.querySelector('.gm-dl-dock-right [data-act="push"]').click();
+        await waitFor(() => page.pushRequests.length === 2, '两个任务都推送');
+
+        const first = JSON.parse(page.pushRequests[0].data);
+        assert.strictEqual(first.title, '[DetailTitle] 作品 100101');
+        assert.strictEqual(first.fileName, '[DetailTitle] 作品 100101 [1080p].mp4');
+        assert.ok(/100101-1080p\.mp4/.test(first.url), first.url);
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-check[aria-checked="true"]').length, 0, '推送后应清空勾选');
+        page.window.close();
+    });
+
+    await test('推送失败时按钮变红并提示', async () => {
+        const page = createPage('watch-100001.html', WATCH_100001, {
+            pushSettings: true,
+            pushImpl: (config) => setTimeout(() => {
+                config.onload({ status: 500, responseText: '{"error":"boom"}' });
+            }, 0),
+        });
+        const pushBtn = page.document.querySelector('.gm-push-btn');
+        click(page.window, pushBtn);
+
+        await waitFor(() => pushBtn.getAttribute('data-state') === 'error', '推送失败状态');
+        assert.strictEqual(pushBtn.querySelector('.gm-push-label').textContent, '推送失败');
+        const toast = page.document.querySelector('.gm-toast');
+        assert.ok(toast && /推送失败/.test(toast.textContent), '应提示失败原因');
+        page.window.close();
+    });
+
+    await test('设置面板可保存推送配置并立即显示入口', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        const dockPush = page.document.querySelector('.gm-dl-dock-right [data-act="push"]');
+        assert.strictEqual(dockPush.hidden, true);
+
+        page.document.querySelector('[data-act="settings"]').click();
+        const modal = page.document.querySelector('.gm-dl-modal');
+        modal.querySelector('[name="pushEnabled"]').value = '1';
+        modal.querySelector('[name="pushEndpoint"]').value = '192.168.1.10:10093/';
+        modal.querySelector('[name="pushApiKey"]').value = 'k9';
+        modal.querySelector('.gm-dl-save').click();
+
+        const saved = JSON.parse(page.window.localStorage.getItem(SETTINGS_KEY) || '{}');
+        assert.strictEqual(saved.pushEnabled, true);
+        assert.strictEqual(saved.pushEndpoint, 'http://192.168.1.10:10093');
+        assert.strictEqual(saved.pushApiKey, 'k9');
+        assert.strictEqual(dockPush.hidden, false, '保存后应显示推送按钮');
         page.window.close();
     });
 

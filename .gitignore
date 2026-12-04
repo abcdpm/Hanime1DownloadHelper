@@ -1,5 +1,10 @@
 Sample
 
+# NAS 服务运行时数据（配置 / 任务队列 / API Key / 下载文件）
+server/data/
+server/downloads/
+server/.env
+
 # Logs
 logs
 *.log

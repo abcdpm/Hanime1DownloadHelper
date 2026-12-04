@@ -1,0 +1,24 @@
+services:
+  hanime1-server:
+    image: ${DOCKERHUB_USER:-llllalex}/hanime1-download-server:${IMAGE_TAG:-latest}
+    container_name: hanime1-download-server
+    restart: unless-stopped
+    ports:
+      - 10093:8787
+    environment:
+      # 文件归属（linuxserver.io 风格）：改成你 NAS 上的 uid/gid
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-100}
+      TZ: ${TZ:-Asia/Shanghai}
+      # 以下均可按需覆盖（优先级高于 data/config.json）
+      # HF_CONCURRENCY: "2"
+      # HF_MIN_TIMEOUT_MS: "600000"      # 10 分钟：长视频不会被误杀
+      # HF_TIMEOUT_PER_MB_MS: "1500"     # 每 MB 追加超时
+      # HF_STALL_TIMEOUT_MS: "90000"     # 90 秒无数据判定卡死
+      # HF_TRIM_START_SEC: "0"           # 片头广告裁剪秒数
+      # HF_TRIM_END_SEC: "0"             # 片尾广告裁剪秒数
+      # HF_PROCESS: "true"               # ffmpeg 重封装 + 去元数据
+      # HF_API_KEY: "改成你自己的key"     # 留空则首次启动自动生成到 data/api-key.txt
+    volumes:
+      - ./data:/app/data
+      - ./downloads:/app/downloads

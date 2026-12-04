@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      4.2.3
+// @version      5.0.0
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -10,8 +10,10 @@
 // @downloadURL  https://github.com/abcdpm/Hanime1DownloadHelper/raw/refs/heads/main/hanime1-download-helper.user.js
 // @match        https://hanime1.me/*
 // @grant        GM_download
+// @grant        GM_xmlhttpRequest
 // @connect      hanime1.me
 // @connect      vdownload.hembed.com
+// @connect      *
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -30,6 +32,9 @@
         maxQuality: 0,              // 画质上限，0=不限制；1080=最高只下 1080p
         retry: 1,                   // 失败自动重试次数（重试会强制重新解析直链）
         titleSource: 'h3',          // 文件名标题来源：h3=#shareBtn-title（默认）/ title=<title> / og=og:title
+        pushEnabled: false,         // 是否启用「推送到 NAS」
+        pushEndpoint: '',           // NAS 服务地址，例如 http://192.168.1.10:10093
+        pushApiKey: '',             // 服务端 API Key（data/api-key.txt）
         cacheTTL: 10 * 60 * 1000,   // 直链缓存时长（直链签名约 24 小时过期）
         requestGap: [400, 900],     // 列表页解析请求间隔（毫秒，随机取值，避免限流）
         historyLimit: 2000,         // localStorage 中最多保留的已下载记录条数
@@ -333,6 +338,9 @@
             maxQuality: int(src.maxQuality, base.maxQuality, 0, 4320),
             retry: int(src.retry, base.retry, 0, 5),
             titleSource: oneOf(src.titleSource, ['title', 'og', 'h3'], base.titleSource || 'h3'),
+            pushEnabled: src.pushEnabled != null ? !!src.pushEnabled : !!base.pushEnabled,
+            pushEndpoint: normalizePushEndpoint(src.pushEndpoint != null ? src.pushEndpoint : base.pushEndpoint),
+            pushApiKey: String(src.pushApiKey != null ? src.pushApiKey : (base.pushApiKey || '')).trim(),
         };
     }
 
@@ -355,6 +363,29 @@
         var out = {};
         list.slice(0, max).forEach(function (item) { out[item.id] = item.entry; });
         return out;
+    }
+    /** 统一推送地址：去掉末尾斜杠、补全 http(s) 前缀 */
+    function normalizePushEndpoint(value) {
+        var text = String(value == null ? '' : value).trim();
+        if (!text) return '';
+        if (!/^https?:\/\//i.test(text)) text = 'http://' + text;
+        return text.replace(/\/+$/, '');
+    }
+
+    /** 组装推送到 NAS 的 payload（服务端按 fileName 落盘） */
+    function buildPushPayload(input) {
+        var data = input || {};
+        var candidate = data.candidate || null;
+        var title = String(data.title || '').trim();
+        return {
+            videoId: String(data.videoId || ''),
+            title: title,
+            url: candidate && candidate.url ? candidate.url : '',
+            quality: candidate && candidate.quality ? candidate.quality : 0,
+            fileName: buildFileName(title, candidate),
+            referer: data.referer || 'https://hanime1.me/',
+            source: 'hanime1-userscript',
+        };
     }
     // ==GM-TEST-END==
 
@@ -666,6 +697,9 @@
 .gm-watch-inner i.material-icons{font-size:18px !important;line-height:18px !important;height:18px !important;display:inline-block;vertical-align:middle !important;margin:0 4px 0 0 !important;padding:0 !important;position:static !important;top:auto !important;left:auto !important;transform:none !important}
 .gm-watch-btn[data-state="done"] .gm-watch-inner{background-color:#28a745 !important}
 .gm-watch-btn[data-state="error"] .gm-watch-inner{background-color:#dc3545 !important}
+.gm-push-inner{background-color:#17a2b8 !important}
+.gm-push-btn[data-state="done"] .gm-push-inner{background-color:#28a745 !important}
+.gm-push-btn[data-state="error"] .gm-push-inner{background-color:#dc3545 !important}
 
 /* ---- 轻提示 ---- */
 .gm-toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);z-index:2147483200;max-width:80vw;padding:10px 16px;border-radius:6px;background:rgba(0,0,0,.85);color:#fff;font-size:13px;line-height:1.4;box-shadow:0 4px 16px rgba(0,0,0,.35)}
@@ -1091,6 +1125,67 @@
         enqueueJob(job);
     }
 
+    /* =====================================================================
+     * 五·二、推送到 NAS（用 GM_xmlhttpRequest 绕过 CORS / 混合内容限制）
+     * ===================================================================== */
+    function pushConfigured() {
+        var settings = getSettings();
+        return !!(settings.pushEnabled && settings.pushEndpoint);
+    }
+
+    function pushVideo(payload) {
+        return new Promise(function (resolve, reject) {
+            var settings = getSettings();
+            if (!settings.pushEnabled) return reject(new Error('推送未启用'));
+            if (!settings.pushEndpoint) return reject(new Error('未配置 NAS 地址'));
+            if (!payload || !payload.url) return reject(new Error('直链为空'));
+
+            var endpoint = settings.pushEndpoint + '/api/tasks';
+            var headers = { 'Content-Type': 'application/json' };
+            if (settings.pushApiKey) headers['X-API-Key'] = settings.pushApiKey;
+            var body = JSON.stringify(payload);
+
+            function handle(status, text) {
+                var data = {};
+                try { data = JSON.parse(text || '{}'); } catch (err) { data = {}; }
+                if (status >= 200 && status < 300) {
+                    resolve(data);
+                    return;
+                }
+                reject(new Error(data.error || ('HTTP ' + status)));
+            }
+
+            if (typeof GM_xmlhttpRequest === 'function') {
+                GM_xmlhttpRequest({
+                    method: 'POST',
+                    url: endpoint,
+                    headers: headers,
+                    data: body,
+                    timeout: 20000,
+                    onload: function (res) { handle(res.status, res.responseText); },
+                    onerror: function () { reject(new Error('无法连接 NAS')); },
+                    ontimeout: function () { reject(new Error('推送超时')); },
+                });
+                return;
+            }
+
+            fetch(endpoint, { method: 'POST', headers: headers, body: body })
+                .then(function (res) {
+                    return res.text().then(function (text) { handle(res.status, text); });
+                })
+                .catch(function () { reject(new Error('无法连接 NAS')); });
+        });
+    }
+
+    /** 未配置推送时隐藏所有推送入口 */
+    function refreshPushUi() {
+        var enabled = pushConfigured();
+        var watchBtn = document.querySelector('.gm-push-btn');
+        if (watchBtn) watchBtn.hidden = !enabled;
+        var dockBtn = document.querySelector('.gm-dl-dock-right [data-act="push"]');
+        if (dockBtn) dockBtn.hidden = !enabled;
+    }
+
 
     /* =====================================================================
      * 六、标题提取：来源可在设置中配置（默认 <title>，可切 og:title / #shareBtn-title）
@@ -1168,6 +1263,51 @@
 
         if (original) wrapper.insertBefore(btn, original.nextSibling);
         else wrapper.appendChild(btn);
+
+        // 「推送 NAS」按钮（未配置时隐藏）
+        var pushBtn = document.createElement('a');
+        pushBtn.className = 'single-icon-wrapper gm-push-btn';
+        pushBtn.href = 'javascript:void(0)';
+        pushBtn.setAttribute('data-state', 'idle');
+        pushBtn.title = '推送到 NAS：由服务端下载、去广告并重置文件时间';
+        pushBtn.innerHTML =
+            '<div class="video-show-action-btn default no-select single-icon-outlier gm-watch-inner gm-push-inner">' +
+            '<i class="material-icons">cloud_upload</i>' +
+            '<span class="gm-push-label">推送 NAS</span></div>';
+
+        var pushLabel = pushBtn.querySelector('.gm-push-label');
+        wrapper.insertBefore(pushBtn, btn.nextSibling);
+
+        pushBtn.addEventListener('click', function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+
+            if (!pushConfigured()) {
+                toast('请先在设置里配置 NAS 地址与 API Key', 'error');
+                return;
+            }
+            if (pushBtn.getAttribute('data-state') === 'busy') return;
+
+            var videoId = extractVideoId(location.search) || extractVideoId(originalHref);
+            var title = getVideoTitle();
+            var candidate = pickBest(collectFromPlayerDom(), { maxQuality: getSettings().maxQuality });
+
+            pushBtn.setAttribute('data-state', 'busy');
+            if (pushLabel) pushLabel.textContent = '推送中…';
+
+            pushVideo(buildPushPayload({ videoId: videoId, title: title, candidate: candidate }))
+                .then(function () {
+                    pushBtn.setAttribute('data-state', 'done');
+                    if (pushLabel) pushLabel.textContent = '已推送';
+                    toast('已推送到 NAS：' + title);
+                })
+                .catch(function (err) {
+                    pushBtn.setAttribute('data-state', 'error');
+                    if (pushLabel) pushLabel.textContent = '推送失败';
+                    toast('推送失败：' + err.message, 'error');
+                    console.warn('[Hanime1 下载助手] 推送失败', err);
+                });
+        });
 
         btn.addEventListener('click', function (event) {
             event.preventDefault();
@@ -1511,6 +1651,7 @@
         right.className = 'gm-dl-dock gm-dl-dock-right';
         right.innerHTML =
             '<button type="button" class="gm-dl-start" data-act="start" disabled>开始下载 (0)</button>' +
+            '<button type="button" data-act="push" hidden>推送 (0)</button>' +
             '<button type="button" data-act="settings">\u2699 设置</button>';
 
         document.body.appendChild(left);
@@ -1519,6 +1660,7 @@
         left.querySelector('[data-act="select-undownloaded"]').addEventListener('click', selectUndownloaded);
         left.querySelector('[data-act="clear"]').addEventListener('click', clearSelection);
         right.querySelector('[data-act="start"]').addEventListener('click', startBatchDownload);
+        right.querySelector('[data-act="push"]').addEventListener('click', startBatchPush);
         right.querySelector('[data-act="settings"]').addEventListener('click', openSettings);
 
         updateDockState();
@@ -1579,6 +1721,73 @@
             start.textContent = '开始下载 (' + count + ')';
             start.disabled = count === 0;
         }
+
+        var push = document.querySelector('.gm-dl-dock-right [data-act="push"]');
+        if (push) {
+            push.textContent = '推送 (' + count + ')';
+            push.disabled = count === 0;
+        }
+        refreshPushUi();
+    }
+
+    /** 批量推送：逐个解析直链后推送到 NAS（成功后由服务端下载与压制） */
+    function startBatchPush() {
+        if (!pushConfigured()) {
+            toast('请先在设置里配置 NAS 地址与 API Key', 'error');
+            return;
+        }
+        var cards = selectedCards();
+        if (!cards.length) return;
+        clearSelection();
+
+        var queue = cards.slice();
+        var total = queue.length;
+        var done = 0;
+        var failed = 0;
+
+        function next() {
+            if (!queue.length) {
+                toast('推送完成：成功 ' + done + ' / 失败 ' + failed + '（共 ' + total + '）', failed ? 'error' : 'info');
+                return;
+            }
+
+            var card = queue.shift();
+            var id = card.getAttribute(HISTORY_BTN_ATTR);
+            var btn = card.querySelector('.gm-dl-btn');
+            var title = cardTitle(card, id);
+            if (btn) {
+                btn.setAttribute('data-state', 'busy');
+                btn.textContent = '推送';
+            }
+
+            resolveBestLink(id)
+                .then(function (entry) {
+                    return pushVideo(buildPushPayload({
+                        videoId: id,
+                        title: (entry && entry.title) || title,
+                        candidate: entry && entry.best ? entry.best : null,
+                    }));
+                })
+                .then(function () {
+                    done++;
+                    if (btn) {
+                        btn.setAttribute('data-state', 'done');
+                        btn.textContent = '\u2713';
+                    }
+                }, function (err) {
+                    failed++;
+                    if (btn) {
+                        btn.setAttribute('data-state', 'error');
+                        btn.textContent = '!';
+                    }
+                    toast('推送失败：' + title + '（' + err.message + '）', 'error');
+                })
+                .then(function () {
+                    setTimeout(next, 300);
+                });
+        }
+
+        next();
     }
 
 
@@ -1633,6 +1842,16 @@
             '</select></div>' +
             '<div class="gm-dl-field"><label for="gm-set-retry">失败自动重试</label>' +
             '<input id="gm-set-retry" type="number" name="retry" min="0" max="5" value="' + s.retry + '"></div>' +
+            '<div class="gm-dl-field"><label for="gm-set-push">推送到 NAS</label>' +
+            '<select id="gm-set-push" name="pushEnabled">' +
+            '<option value="0">关闭</option><option value="1">开启</option>' +
+            '</select></div>' +
+            '<div class="gm-dl-field"><label for="gm-set-endpoint">NAS 地址</label>' +
+            '<input id="gm-set-endpoint" type="text" name="pushEndpoint" placeholder="http://192.168.1.10:10093" value="' + escapeAttr(s.pushEndpoint) + '"></div>' +
+            '<div class="gm-dl-field"><label for="gm-set-pushkey">API Key</label>' +
+            '<input id="gm-set-pushkey" type="text" name="pushApiKey" placeholder="服务端 data/api-key.txt" value="' + escapeAttr(s.pushApiKey) + '"></div>' +
+            '<div class="gm-dl-hint">开启后：播放页会出现「推送 NAS」，列表页右下角出现「推送 (N)」。' +
+            '由 NAS 服务端下载、ffmpeg 去广告元数据并把文件时间改为当前时间。</div>' +
             '<div class="gm-dl-field"><label>已下载记录</label>' +
             '<button type="button" class="gm-dl-clear">清空（' + historyCount() + '）</button></div>' +
             '<div class="gm-dl-modal-actions">' +
@@ -1645,6 +1864,7 @@
         mask.querySelector('[name="saveAs"]').value = s.saveAs ? '1' : '0';
         mask.querySelector('[name="maxQuality"]').value = String(s.maxQuality);
         mask.querySelector('[name="titleSource"]').value = s.titleSource;
+        mask.querySelector('[name="pushEnabled"]').value = s.pushEnabled ? '1' : '0';
 
         function close() { mask.remove(); }
 
@@ -1672,10 +1892,15 @@
                 maxQuality: mask.querySelector('[name="maxQuality"]').value,
                 retry: mask.querySelector('[name="retry"]').value,
                 titleSource: mask.querySelector('[name="titleSource"]').value,
+                pushEnabled: mask.querySelector('[name="pushEnabled"]').value === '1',
+                pushEndpoint: mask.querySelector('[name="pushEndpoint"]').value,
+                pushApiKey: mask.querySelector('[name="pushApiKey"]').value,
             });
             close();
             toast('设置已保存：同时 ' + next.concurrency + ' 个 · 间隔 ' + next.startGapSec + 's');
             pumpScheduler();
+            refreshPushUi();
+            updateDockState();
         });
     }
 
@@ -1689,6 +1914,7 @@
         if (path === '/watch') {
             injectStyles();
             setupWatchPage();
+            refreshPushUi();
             return;
         }
         if (path === '/download') {

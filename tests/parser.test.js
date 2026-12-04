@@ -40,6 +40,8 @@ function loadParsers() {
             htmlToText: htmlToText,
             parseTitleFromHtml: parseTitleFromHtml,
             buildResolvedTitle: buildResolvedTitle,
+            normalizePushEndpoint: normalizePushEndpoint,
+            buildPushPayload: buildPushPayload,
             formatPercent: formatPercent,
             progressValue: progressValue,
             normalizeSettings: normalizeSettings,
@@ -529,6 +531,49 @@ test('buildResolvedTitle 按来源取标题并补作者前缀', () => {
 
 test('htmlToText 去标签并解码实体', () => {
     assert.strictEqual(P.htmlToText('<b>A&amp;B</b>&nbsp;<i>C</i>'), 'A&B C');
+});
+
+test('normalizePushEndpoint 补协议并去掉末尾斜杠', () => {
+    assert.strictEqual(P.normalizePushEndpoint('192.168.1.10:10093'), 'http://192.168.1.10:10093');
+    assert.strictEqual(P.normalizePushEndpoint('http://nas:10093///'), 'http://nas:10093');
+    assert.strictEqual(P.normalizePushEndpoint('https://nas.example.com/base/'), 'https://nas.example.com/base');
+    assert.strictEqual(P.normalizePushEndpoint('   '), '');
+    assert.strictEqual(P.normalizePushEndpoint(null), '');
+});
+
+test('buildPushPayload 生成服务端需要的字段', () => {
+    const candidate = P.toCandidate('https://vdownload.example.invalid/100499-2160p.mp4?secure=x==,4102444800');
+    const payload = P.buildPushPayload({
+        videoId: '100499',
+        title: '[lmsk] Claret&Promeia01 1440p',
+        candidate: candidate,
+    });
+    assert.strictEqual(payload.videoId, '100499');
+    assert.strictEqual(payload.url, candidate.url);
+    assert.strictEqual(payload.quality, 2160);
+    assert.strictEqual(payload.title, '[lmsk] Claret&Promeia01 1440p');
+    assert.strictEqual(payload.fileName, '[lmsk] Claret&Promeia01 1440p.mp4');
+    assert.strictEqual(payload.referer, 'https://hanime1.me/');
+    assert.strictEqual(payload.source, 'hanime1-userscript');
+});
+
+test('buildPushPayload 缺 candidate 时 url 为空、文件名退化为 [video]', () => {
+    const payload = P.buildPushPayload({ videoId: '1', title: '标题' });
+    assert.strictEqual(payload.url, '');
+    assert.strictEqual(payload.quality, 0);
+    assert.strictEqual(payload.fileName, '标题 [video].mp4');
+});
+
+test('normalizeSettings 处理推送配置', () => {
+    const defaults = { pushEnabled: false, pushEndpoint: '', pushApiKey: '' };
+    const on = P.normalizeSettings({ pushEnabled: 1, pushEndpoint: 'nas.local:10093/', pushApiKey: '  k1  ' }, defaults);
+    assert.strictEqual(on.pushEnabled, true);
+    assert.strictEqual(on.pushEndpoint, 'http://nas.local:10093');
+    assert.strictEqual(on.pushApiKey, 'k1');
+
+    const off = P.normalizeSettings(null, defaults);
+    assert.strictEqual(off.pushEnabled, false);
+    assert.strictEqual(off.pushEndpoint, '');
 });
 
 /* ------------------------------------------------------------------ */

@@ -12,6 +12,7 @@ Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）
 | 播放页 `hanime1.me/watch?v=ID` | 原生「下载」按钮右侧新增蓝色「直链下载」：**0 次网络请求**直接后台下载最高画质；Ctrl/⌘ 点击保留原下载页 |
 | 下载页 `hanime1.me/download?v=ID` | 每个版本（主版本 / 变体）表格上方「最高画质：2160p」+「一键下载最高画质」，每行保留「直链下载」自选画质 |
 | 搜索页 / 首页（所有卡片列表） | 卡片左上角**勾选框**、右上角**快速下载**；已下载卡片变灰并标「已下载」；底部工具条批量下载 |
+| NAS 下载服务（`server/`） | 油猴把直链推送到 NAS，服务端下载 + ffmpeg 去广告元数据 + 文件时间重置，Docker Compose 一键部署 |
 
 ### 批量下载（列表页）
 
@@ -23,6 +24,7 @@ Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）
 - 调度：默认**同时 6 个**、任务之间**间隔 1.5 秒**（均可在设置里改）
 - **右上角通知栏**：标题 / 状态 / 进度条 / `取消`；失败条目带 `重试` 按钮
 - 已下载记录写入 `localStorage`（`hanime1-dl:history:v1`），下次打开列表页自动变灰
+- 配好 NAS 服务后，右下角会多出 **`推送 (N)`**：勾选后批量推送到 NAS（逐个解析直链，串行）
 
 ### 多标签页
 
@@ -102,21 +104,113 @@ Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）
   默认只在主版本（无 `-vN-`）里挑最高画质。
 - **失败重试**：直链带 `secure` 签名（约 24 小时过期），失败时清缓存、重新解析再重试。
 
+## NAS 下载服务（`server/`）
+
+油猴脚本把「最高画质直链 + 标题」推送到 NAS，服务端下载、处理并归档，适合 7×24 挂机。
+
+```
+油猴(浏览器) ──POST /api/tasks──▶ NAS 服务(Node) ──下载──▶ vdownload.hembed.com
+                                      │
+                                      ├─ ffmpeg 重封装 + 清元数据（去广告字段）
+                                      ├─ 可选裁剪片头/片尾广告
+                                      └─ 文件时间重置为当前时间 → downloads/
+```
+
+### 部署
+
+```bash
+cd server
+./build-and-push.sh 1.0.0      # Windows: build-and-push.bat（构建并推送 <版本> + latest）
+scp .env docker-compose.yml nas:/path/to/server/
+ssh nas 'cd /path/to/server && docker compose pull && docker compose up -d'
+docker logs hanime1-download-server    # 首次启动打印 API Key（也写入 data/api-key.txt）
+```
+
+`docker-compose.yml` 默认映射 `10093:8787`，挂载 `./data`（配置/任务/Key）与 `./downloads`（成品视频）。
+
+### 配置（`HF_` 前缀环境变量，优先级高于 `data/config.json`）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `HF_CONCURRENCY` | `2` | 同时下载数 |
+| `HF_MIN_TIMEOUT_MS` | `600000` | 单任务超时**下限 10 分钟** |
+| `HF_TIMEOUT_PER_MB_MS` | `1500` | 每 MB 追加超时（大文件自动放宽） |
+| `HF_MAX_TIMEOUT_MS` | `21600000` | 超时上限 6 小时 |
+| `HF_STALL_TIMEOUT_MS` | `90000` | 90 秒无数据判定卡死 |
+| `HF_PROCESS` | `true` | ffmpeg 处理开关 |
+| `HF_TRIM_START_SEC` / `HF_TRIM_END_SEC` | `0` | 片头/片尾广告裁剪秒数 |
+| `HF_RETRY` | `2` | 失败重试次数 |
+| `HF_API_KEY` | 空 | 留空则首次启动自动生成 |
+
+**十分钟以上的视频不会被误杀**：总超时 = `max(10 分钟, 体积MB × 1.5s)`，封顶 6 小时；
+另有 90 秒卡死检测 —— 只要数据还在流动就一直等，真卡住则 90 秒内失败并自动重试。
+
+### 视频处理（参考 `Sample/更新视频修改时间为当前系统时间 v2.bat`）
+
+| `.bat` 的做法 | 服务端等价实现 |
+|---|---|
+| 随机临时名 → 处理 → 改回原名 | 先落 `.tmp/<id>.part`，处理完再以最终文件名移入 `downloads/` |
+| `exiftool -AllDates=now -FileCreateDate -FileModifyDate` | `fs.utimes()` 把访问/修改时间设为当前时间（Linux 无法修改创建时间） |
+| `-Title= -Description= -Comment=` 清广告元数据 | `ffmpeg -map_metadata -1 -map_chapters -1`（`-c copy` 不重编码） |
+| 可选裁掉片头/片尾广告 | `HF_TRIM_START_SEC` / `HF_TRIM_END_SEC` |
+
+### API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查（无需 Key） |
+| POST | `/api/tasks` | 新建任务（单条或数组，最多 100） |
+| GET | `/api/tasks` | 列表 + 统计 |
+| DELETE | `/api/tasks/:id` | 取消（`?remove=1` 同时删除记录） |
+| POST | `/api/tasks/:id/retry` | 重试 |
+| GET / PUT | `/api/config` | 读写运行配置 |
+
+鉴权：请求头 `X-API-Key: <key>`（也支持 `Authorization: Bearer` 与 `?key=`）。
+
+推送体：
+
+```json
+{
+  "videoId": "409499",
+  "title": "[lmsk] Claret&Promeia01 1440p",
+  "quality": 2160,
+  "url": "https://vdownload.hembed.com/...",
+  "fileName": "[lmsk] Claret&Promeia01 1440p.mp4",
+  "referer": "https://hanime1.me/"
+}
+```
+
+管理页：浏览器打开 `http://nas:10093/`，填入 API Key 后可查看任务进度、取消/重试、修改配置、查看日志。
+
+### 油猴脚本设置
+
+「设置 → 推送到 NAS」：开启 + NAS 地址（如 `http://192.168.1.10:10093`）+ API Key。
+
+- 播放页：「直链下载」右侧多出「推送 NAS」，点击即推送（不占本地带宽）
+- 列表页：右下角「推送 (N)」，勾选后批量推送（逐个解析直链、串行，避免触发站点限流）
+- 推送走 `GM_xmlhttpRequest`，可绕过「HTTPS 页面访问 http NAS」的混合内容限制
+- 推送文件名与详情页下载完全一致（含作者前缀；标题已含分辨率时不再追加画质）
+
 ## 测试
 
 ```bash
 # 解析层单测（零依赖，直接跑）
 node tests/parser.test.js
 
-# 全部测试（DOM 集成测试需要 jsdom）
+# 全部测试（DOM 集成测试需要 jsdom；NAS 服务端测试无需依赖）
 npm i
 npm test
+
+# 只跑某一部分
+npm run test:userscript
+npm run test:server
 ```
 
 | 测试文件 | 用例 | 覆盖范围 |
 |---|---|---|
-| `tests/parser.test.js` | 64 | 直链解析、最高画质选择、版本变体、过期判断、样本时效性守护、标题清洗与「按配置取标题/回退」、**从详情页 HTML 解析标题（含实体解码/作者）**、**作者前缀补全**、**分辨率去重**、设置范围校正（含标题来源白名单）、下载记录去重/淘汰、进度百分比、元数据（`@name` 稳定性/`@match`/`@grant`/`@updateURL`/`@downloadURL`/版本号）、边界用例 |
-| `tests/dom.test.js` | 55 | 三个页面的按钮注入与位置、静默下载（`saveAs=false`）、文件名与**三种标题来源切换/补作者/分辨率去重/旧设置迁移/列表页用详情页标题与回退**、进度回写、失败与取消、过期重解析、队列/并发/出队、**封面控件布局与勾选/不跳转**、勾选批量下载、已下载变灰、通知栏与重试、设置面板持久化、**多标签页锁与跨页同步**、懒加载、幂等、无 `GM_download` 兜底 |
+| `tests/parser.test.js` | 68 | 直链解析、最高画质选择、版本变体、过期判断、样本时效性守护、标题清洗与「按配置取标题/回退」、**从详情页 HTML 解析标题（含实体解码/作者）**、**作者前缀补全**、**分辨率去重**、**推送 payload/地址规范化**、设置范围校正（含标题来源白名单/推送配置）、下载记录去重/淘汰、进度百分比、元数据、边界用例 |
+| `tests/dom.test.js` | 60 | 三个页面的按钮注入与位置、静默下载（`saveAs=false`）、文件名与**三种标题来源切换/补作者/分辨率去重/旧设置迁移/列表页用详情页标题与回退**、进度回写、失败与取消、过期重解析、队列/并发/出队、**封面控件布局与勾选/不跳转**、勾选批量下载、已下载变灰、通知栏与重试、设置面板持久化、**多标签页锁与跨页同步**、**推送 NAS（隐藏/单条/批量/失败/设置）**、懒加载、幂等、无 `GM_download` 兜底 |
+| `server/test/run-tests.js` | 26 | 配置与**超时策略**、工具函数、API Key、任务存储/恢复/淘汰、ffmpeg 参数（清元数据/裁剪）、`touchNow`、队列（成功/重试/失败/取消/并发）、**HTTP API 端到端**（推送→下载→落盘→文件时间重置、鉴权、去重、配置读写、删除） |
 
 测试基于 `tests/fixtures/` 下**脱敏后的固定样本**（**不依赖** `Sample/` 目录）：
 `watch-100001/100002`、`download-100001/100002`、`search-latest-release/upload`、`home`。
