@@ -39,9 +39,20 @@ IMAGE="$USER_NAME/$IMAGE_NAME"
 PLATFORM_ARGS=""
 [ -n "${BUILD_PLATFORM:-}" ] && PLATFORM_ARGS="--platform $BUILD_PLATFORM"
 
+# 构建镜像源（中国大陆速度优先，默认清华 TUNA + npmmirror；可用同名环境变量覆盖）
+APT_MIRROR="${APT_MIRROR:-mirrors.tuna.tsinghua.edu.cn}"
+NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
+BASE_IMAGE="${BASE_IMAGE:-node:20-bookworm-slim}"
+
 echo "==> 构建镜像: $IMAGE:$TAG 与 $IMAGE:latest"
+echo "    基础镜像: $BASE_IMAGE | apt 源: $APT_MIRROR | npm 源: $NPM_REGISTRY"
 # shellcheck disable=SC2086
-docker build $PLATFORM_ARGS --build-arg APP_VERSION="$TAG" -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
+docker build $PLATFORM_ARGS \
+    --build-arg APP_VERSION="$TAG" \
+    --build-arg BASE_IMAGE="$BASE_IMAGE" \
+    --build-arg APT_MIRROR="$APT_MIRROR" \
+    --build-arg NPM_REGISTRY="$NPM_REGISTRY" \
+    -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
 
 if ! grep -q "index.docker.io" "$HOME/.docker/config.json" 2>/dev/null; then
     echo "==> 未检测到 Docker Hub 登录态，请按提示登录"

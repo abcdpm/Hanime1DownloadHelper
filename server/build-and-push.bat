@@ -36,7 +36,14 @@ if errorlevel 1 (
 )
 
 echo ==^> 构建镜像: %IMAGE%:%TAG% 与 %IMAGE%:latest
-docker build --build-arg APP_VERSION=%TAG% -t %IMAGE%:%TAG% -t %IMAGE%:latest .
+
+rem 构建镜像源（中国大陆速度优先，默认清华 TUNA + npmmirror；可用同名环境变量覆盖）
+if "%APT_MIRROR%"=="" set "APT_MIRROR=mirrors.tuna.tsinghua.edu.cn"
+if "%NPM_REGISTRY%"=="" set "NPM_REGISTRY=https://registry.npmmirror.com"
+if "%BASE_IMAGE%"=="" set "BASE_IMAGE=node:20-bookworm-slim"
+echo     基础镜像: %BASE_IMAGE% ^| apt 源: %APT_MIRROR% ^| npm 源: %NPM_REGISTRY%
+
+docker build --build-arg APP_VERSION=%TAG% --build-arg BASE_IMAGE=%BASE_IMAGE% --build-arg APT_MIRROR=%APT_MIRROR% --build-arg NPM_REGISTRY=%NPM_REGISTRY% -t %IMAGE%:%TAG% -t %IMAGE%:latest .
 if errorlevel 1 (
     echo 构建失败
     pause

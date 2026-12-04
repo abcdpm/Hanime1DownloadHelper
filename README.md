@@ -129,13 +129,34 @@ Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）
 
 ```bash
 cd server
-./build-and-push.sh 1.0.0      # Windows: build-and-push.bat（构建并推送 <版本> + latest）
+./build-and-push.sh 1.1.0      # Windows: build-and-push.bat（构建并推送 <版本> + latest）
 scp .env docker-compose.yml nas:/path/to/server/
 ssh nas 'cd /path/to/server && docker compose pull && docker compose up -d'
 docker logs hanime1-download-server    # 首次启动打印 API Key（也写入 data/api-key.txt）
 ```
 
 `docker-compose.yml` 默认映射 `10093:8787`，挂载 `./data`（配置/任务/Key）与 `./downloads`（成品视频）。
+
+### 构建加速（中国大陆）
+
+`Dockerfile` **默认就走清华源**，无需额外参数：
+
+| 环节 | 默认 | 覆盖方式 |
+|---|---|---|
+| apt（ffmpeg） | `mirrors.tuna.tsinghua.edu.cn` | `--build-arg APT_MIRROR=mirrors.aliyun.com` |
+| npm | `https://registry.npmmirror.com` | `--build-arg NPM_REGISTRY=https://registry.npmjs.org` |
+| 基础镜像 | `node:20-bookworm-slim` | `--build-arg BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim` |
+
+`build-and-push.sh` / `.bat` 已把这三项作为**同名环境变量**透传，例如：
+
+```bash
+APT_MIRROR=mirrors.aliyun.com ./build-and-push.sh 1.1.0
+BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.sh 1.1.0
+```
+
+> 实测（本仓库 CI 环境）：换成清华源后 `apt-get install ffmpeg` 由**卡住数分钟**降到 **约 50 秒**，
+> 整镜像构建 61 秒完成；`apt` 换源只替换主机名，`deb.debian.org/debian-security` 同样映射到
+> `<镜像站>/debian-security`，bookworm 的 `debian.sources`（deb822）与旧版 `sources.list` 都兼容。
 
 ### 配置（`HF_` 前缀环境变量，优先级高于 `data/config.json`）
 
