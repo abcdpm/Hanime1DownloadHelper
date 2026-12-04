@@ -459,6 +459,39 @@ test('normalizeSettings 使用默认值并做范围校正', () => {
     assert.strictEqual(P.normalizeSettings({ titleSource: 'nope' }, defaults).titleSource, 'h3', '非法值应回退默认');
 });
 
+test('normalizeSettings 处理缓存时长/请求间隔/记录上限', () => {
+    const defaults = {
+        concurrency: 6, startGapSec: 1.5, saveAs: false, subDir: '', maxQuality: 0, retry: 1,
+        cacheTTL: 10 * 60 * 1000, requestGap: [400, 900], historyLimit: 2000,
+    };
+
+    const filled = P.normalizeSettings(null, defaults);
+    assert.strictEqual(filled.cacheTTL, 10 * 60 * 1000);
+    assert.deepStrictEqual(filled.requestGap, [400, 900]);
+    assert.strictEqual(filled.historyLimit, 2000);
+
+    // 不传 defaults 时回退到内置默认值（CONFIG）
+    const fallback = P.normalizeSettings({});
+    assert.strictEqual(fallback.cacheTTL, 10 * 60 * 1000);
+    assert.deepStrictEqual(fallback.requestGap, [400, 900]);
+    assert.strictEqual(fallback.historyLimit, 2000);
+
+    // 下限/上限校正
+    const clamped = P.normalizeSettings({ cacheTTL: 1, requestGap: [99999, -5], historyLimit: 5 }, defaults);
+    assert.strictEqual(clamped.cacheTTL, 60 * 1000, '缓存下限 1 分钟');
+    assert.deepStrictEqual(clamped.requestGap, [0, 10000]);
+    assert.strictEqual(clamped.historyLimit, 100, '记录下限 100 条');
+    assert.strictEqual(
+        P.normalizeSettings({ cacheTTL: 99999999 }, defaults).cacheTTL,
+        24 * 60 * 60 * 1000,
+        '缓存上限 24 小时'
+    );
+
+    // 间隔倒序自动交换，非法值回退默认
+    assert.deepStrictEqual(P.normalizeSettings({ requestGap: ['900', '300'] }, defaults).requestGap, [300, 900]);
+    assert.deepStrictEqual(P.normalizeSettings({ requestGap: 'x' }, defaults).requestGap, [400, 900]);
+});
+
 test('addHistoryEntry 去重，重复下载更新为最新记录', () => {
     let history = P.addHistoryEntry({}, '100001', { title: 'A', at: 1 }, 10);
     history = P.addHistoryEntry(history, '100002', { title: 'B', at: 2 }, 10);

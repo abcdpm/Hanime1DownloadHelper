@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      5.0.0
+// @version      5.1.0
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -22,8 +22,11 @@
     'use strict';
 
     /* =====================================================================
-     * 默认配置（用户可在“设置”面板里修改，保存在 localStorage）
+     * 一、纯函数层（不依赖页面/网络，可被 tests/parser.test.js 直接抽取运行）
      * ===================================================================== */
+    // ==GM-TEST-BEGIN==
+    /* 默认配置（用户可在“设置”面板里修改，保存在 localStorage）。
+     * 放在本区块内，保证 normalizeSettings 被单独抽取运行时也能取到兜底值。 */
     var CONFIG = {
         concurrency: 6,             // 同时下载数（1~16）
         startGapSec: 1.5,           // 两个下载任务之间的启动间隔（秒）
@@ -51,10 +54,6 @@
     var LOCK_RENEW_MS = 15 * 1000; // 续期间隔
     var LOCK_VERIFY_MS = 60;       // 写锁后回读校验的等待时间，降低竞争概率
 
-    /* =====================================================================
-     * 一、纯函数层（不依赖页面/网络，可被 tests/parser.test.js 直接抽取运行）
-     * ===================================================================== */
-    // ==GM-TEST-BEGIN==
     var QUALITY_RE = /-(\d{3,4})p\.(?:mp4|m3u8)/i;
     var VARIANT_RE = /\/\d+-(v\d+)-\d+p\./i;
     var SECURE_TS_RE = /[?&]secure=[^&,]+(?:,|%2C)(\d{9,11})/i;
@@ -327,6 +326,16 @@
             return allowed.indexOf(text) === -1 ? fallback : text;
         }
 
+        var gapDefaults = (base.requestGap && base.requestGap.length === 2) ? base.requestGap : CONFIG.requestGap;
+        var gapSrc = (src.requestGap && src.requestGap.length === 2) ? src.requestGap : gapDefaults;
+        var gapMin = int(gapSrc[0], gapDefaults[0], 0, 10000);
+        var gapMax = int(gapSrc[1], gapDefaults[1], 0, 10000);
+        if (gapMin > gapMax) {
+            var swap = gapMin;
+            gapMin = gapMax;
+            gapMax = swap;
+        }
+
         return {
             concurrency: int(src.concurrency, base.concurrency, 1, 16),
             startGapSec: float(src.startGapSec, base.startGapSec, 0, 30),
@@ -341,6 +350,9 @@
             pushEnabled: src.pushEnabled != null ? !!src.pushEnabled : !!base.pushEnabled,
             pushEndpoint: normalizePushEndpoint(src.pushEndpoint != null ? src.pushEndpoint : base.pushEndpoint),
             pushApiKey: String(src.pushApiKey != null ? src.pushApiKey : (base.pushApiKey || '')).trim(),
+            cacheTTL: int(src.cacheTTL, base.cacheTTL != null ? base.cacheTTL : CONFIG.cacheTTL, 60 * 1000, 24 * 60 * 60 * 1000),
+            requestGap: [gapMin, gapMax],
+            historyLimit: int(src.historyLimit, base.historyLimit != null ? base.historyLimit : CONFIG.historyLimit, 100, 20000),
         };
     }
 
@@ -484,7 +496,7 @@
             fileName: (info && info.fileName) || '',
             quality: (info && info.quality) || 0,
             at: Date.now(),
-        }, CONFIG.historyLimit);
+        }, getSettings().historyLimit);
         writeStorage(STORAGE_HISTORY, historyCache);
     }
 
@@ -584,7 +596,7 @@
     var requestChain = Promise.resolve();
     /** 串行化网络请求并加入随机间隔，避免列表页批量解析时被站点限流 */
     function serializeRequest(task) {
-        var gapRange = CONFIG.requestGap;
+        var gapRange = getSettings().requestGap;
         var gap = gapRange[0] + Math.random() * Math.max(0, gapRange[1] - gapRange[0]);
         var run = requestChain.then(function () { return sleep(gap); }).then(task);
         requestChain = run.catch(function () { });
@@ -605,7 +617,7 @@
         if (force) return null;
         var hit = resolvedCache[videoId];
         if (!hit) return null;
-        if (Date.now() - hit.at > CONFIG.cacheTTL) return null;
+        if (Date.now() - hit.at > getSettings().cacheTTL) return null;
         if (!isUrlFresh(hit.best)) return null;
         return hit;
     }
@@ -750,13 +762,18 @@
 /* ---- 底部工具条 ---- */
 .gm-dl-dock{position:fixed;bottom:16px;z-index:2147482000;display:flex;align-items:center;gap:8px;background:rgba(20,20,20,.95);color:#fff;border-radius:10px;padding:8px 10px;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 .gm-dl-dock-left{left:16px}
-.gm-dl-dock-right{right:16px}
+.gm-dl-dock-right{right:16px;bottom:72px}
 .gm-dl-dock button{background:#2f2f2f;color:#eaeaea;border:1px solid #444;border-radius:6px;padding:6px 12px;font-size:12px;cursor:pointer;font-family:inherit}
 .gm-dl-dock button:hover{background:#3a3a3a}
 .gm-dl-dock .gm-dl-start{background:#007bff;border-color:#007bff}
 .gm-dl-dock .gm-dl-start:hover{background:#0b8df0}
 .gm-dl-dock .gm-dl-start[disabled]{opacity:.45;cursor:not-allowed}
 .gm-dl-dock .gm-dl-count{color:#a9a9a9;margin-left:2px}
+
+/* ---- 右下角设置按钮（所有页面常驻）---- */
+.gm-dl-fab{position:fixed;right:16px;bottom:16px;z-index:2147482100;display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border-radius:50%;border:1px solid #007bff;background:#007bff;color:#fff;font-size:20px;line-height:1;cursor:pointer;font-family:inherit;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+.gm-dl-fab:hover{background:#0b8df0}
+.gm-dl-fab:focus-visible{outline:2px solid #fff;outline-offset:2px}
 
 /* ---- 设置弹窗 ---- */
 .gm-dl-mask{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:2147483100;display:flex;align-items:center;justify-content:center}
@@ -767,6 +784,11 @@
 .gm-dl-field input[type="number"],.gm-dl-field input[type="text"],.gm-dl-field select{width:150px;background:#2a2a2a;color:#fff;border:1px solid #3a3a3a;border-radius:6px;padding:5px 8px;font-size:13px;font-family:inherit}
 .gm-dl-hint{color:#888;font-size:11px;line-height:1.5;margin:-4px 0 10px}
 .gm-dl-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.gm-dl-modal-actions .gm-dl-reset{margin-right:auto}
+.gm-dl-group{margin:14px 0 10px;padding-top:10px;border-top:1px solid #333;color:#8ab4f8;font-size:12px;font-weight:600}
+.gm-dl-group:first-of-type{margin-top:0;padding-top:0;border-top:0}
+.gm-dl-pair{display:flex;align-items:center;gap:6px;color:#888}
+.gm-dl-pair input[type="number"]{width:64px}
 .gm-dl-modal-actions button{border-radius:6px;padding:6px 14px;font-size:13px;cursor:pointer;border:1px solid #444;background:#2f2f2f;color:#eaeaea;font-family:inherit}
 .gm-dl-modal-actions .gm-dl-primary{background:#007bff;border-color:#007bff;color:#fff}
 `;
@@ -1635,7 +1657,22 @@
     }
 
 
-    /* ---- 底部工具条：左下角全选/取消，右下角开始下载/设置 ---- */
+    /* ---- 右下角设置按钮：所有页面常驻（播放页/下载页/列表页）---- */
+    function ensureSettingsFab() {
+        if (document.querySelector('.gm-dl-fab')) return;
+        var host = document.body || document.documentElement;
+        if (!host) return;
+        var fab = document.createElement('button');
+        fab.type = 'button';
+        fab.className = 'gm-dl-fab';
+        fab.title = '设置';
+        fab.setAttribute('aria-label', '设置');
+        fab.textContent = '\u2699';
+        fab.addEventListener('click', openSettings);
+        host.appendChild(fab);
+    }
+
+    /* ---- 底部工具条：左下角全选/取消，右下角开始下载/推送 ---- */
     function ensureDocks() {
         if (document.querySelector('.gm-dl-dock-left')) return;
         if (!document.body) return;
@@ -1651,8 +1688,7 @@
         right.className = 'gm-dl-dock gm-dl-dock-right';
         right.innerHTML =
             '<button type="button" class="gm-dl-start" data-act="start" disabled>开始下载 (0)</button>' +
-            '<button type="button" data-act="push" hidden>推送 (0)</button>' +
-            '<button type="button" data-act="settings">\u2699 设置</button>';
+            '<button type="button" data-act="push" hidden>推送 (0)</button>';
 
         document.body.appendChild(left);
         document.body.appendChild(right);
@@ -1661,7 +1697,6 @@
         left.querySelector('[data-act="clear"]').addEventListener('click', clearSelection);
         right.querySelector('[data-act="start"]').addEventListener('click', startBatchDownload);
         right.querySelector('[data-act="push"]').addEventListener('click', startBatchPush);
-        right.querySelector('[data-act="settings"]').addEventListener('click', openSettings);
 
         updateDockState();
     }
@@ -1811,6 +1846,7 @@
         mask.innerHTML =
             '<div class="gm-dl-modal" role="dialog" aria-modal="true">' +
             '<h4>Hanime1 下载助手 · 设置</h4>' +
+            '<div class="gm-dl-group">下载与保存</div>' +
             '<div class="gm-dl-field"><label for="gm-set-concurrency">同时下载数</label>' +
             '<input id="gm-set-concurrency" type="number" name="concurrency" min="1" max="16" value="' + s.concurrency + '"></div>' +
             '<div class="gm-dl-field"><label for="gm-set-gap">启动间隔（秒）</label>' +
@@ -1824,14 +1860,6 @@
             '<input id="gm-set-subdir" type="text" name="subDir" placeholder="留空 = 默认下载目录" value="' + escapeAttr(s.subDir) + '"></div>' +
             '<div class="gm-dl-hint">子目录仅在 Tampermonkey「浏览器 API」下载模式下生效，' +
             '例如填 <code>Hanime1</code> 会保存到 &lt;下载目录&gt;/Hanime1/。</div>' +
-            '<div class="gm-dl-field"><label for="gm-set-title">标题来源</label>' +
-            '<select id="gm-set-title" name="titleSource">' +
-            '<option value="h3">#shareBtn-title（默认）</option>' +
-            '<option value="title">&lt;title&gt;</option>' +
-            '<option value="og">og:title</option>' +
-            '</select></div>' +
-            '<div class="gm-dl-hint">标题来源决定文件名：站点页面上显示的 #shareBtn-title 通常最完整（含 [作者] 前缀），' +
-            '&lt;title&gt; / og:title 可能缺少前缀。</div>' +
             '<div class="gm-dl-field"><label for="gm-set-quality">画质上限</label>' +
             '<select id="gm-set-quality" name="maxQuality">' +
             '<option value="0">不限制（最高画质）</option>' +
@@ -1840,9 +1868,34 @@
             '<option value="720">720p</option>' +
             '<option value="480">480p</option>' +
             '</select></div>' +
+            '<div class="gm-dl-group">解析与记录</div>' +
+            '<div class="gm-dl-field"><label for="gm-set-title">标题来源</label>' +
+            '<select id="gm-set-title" name="titleSource">' +
+            '<option value="h3">#shareBtn-title（默认）</option>' +
+            '<option value="title">&lt;title&gt;</option>' +
+            '<option value="og">og:title</option>' +
+            '</select></div>' +
+            '<div class="gm-dl-hint">标题来源决定文件名：站点页面上显示的 #shareBtn-title 通常最完整（含 [作者] 前缀），' +
+            '&lt;title&gt; / og:title 可能缺少前缀。</div>' +
             '<div class="gm-dl-field"><label for="gm-set-retry">失败自动重试</label>' +
             '<input id="gm-set-retry" type="number" name="retry" min="0" max="5" value="' + s.retry + '"></div>' +
-            '<div class="gm-dl-field"><label for="gm-set-push">推送到 NAS</label>' +
+            '<div class="gm-dl-field"><label for="gm-set-cachettl">直链缓存（分钟）</label>' +
+            '<input id="gm-set-cachettl" type="number" name="cacheTTL" min="1" max="1440" value="' + Math.round(s.cacheTTL / 60000) + '"></div>' +
+            '<div class="gm-dl-hint">同一视频在缓存期内不会重复解析；直链签名约 24 小时过期，不建议设得比这更久。</div>' +
+            '<div class="gm-dl-field"><label>解析请求间隔（毫秒）</label>' +
+            '<span class="gm-dl-pair">' +
+            '<input type="number" name="requestGapMin" aria-label="最小间隔" min="0" max="10000" value="' + s.requestGap[0] + '">' +
+            '<span>~</span>' +
+            '<input type="number" name="requestGapMax" aria-label="最大间隔" min="0" max="10000" value="' + s.requestGap[1] + '">' +
+            '</span></div>' +
+            '<div class="gm-dl-hint">列表页批量解析时每个请求前随机等待的时间：越小越快，但更容易被站点限流。</div>' +
+            '<div class="gm-dl-field"><label for="gm-set-historylimit">已下载记录上限</label>' +
+            '<input id="gm-set-historylimit" type="number" name="historyLimit" min="100" max="20000" step="100" value="' + s.historyLimit + '"></div>' +
+            '<div class="gm-dl-hint">记录用于给列表页卡片打「已下载」标记；超出上限时淘汰最旧的记录。</div>' +
+            '<div class="gm-dl-field"><label>已下载记录</label>' +
+            '<button type="button" class="gm-dl-clear">清空（' + historyCount() + '）</button></div>' +
+            '<div class="gm-dl-group">推送到 NAS</div>' +
+            '<div class="gm-dl-field"><label for="gm-set-push">启用推送</label>' +
             '<select id="gm-set-push" name="pushEnabled">' +
             '<option value="0">关闭</option><option value="1">开启</option>' +
             '</select></div>' +
@@ -1852,25 +1905,45 @@
             '<input id="gm-set-pushkey" type="text" name="pushApiKey" placeholder="服务端 data/api-key.txt" value="' + escapeAttr(s.pushApiKey) + '"></div>' +
             '<div class="gm-dl-hint">开启后：播放页会出现「推送 NAS」，列表页右下角出现「推送 (N)」。' +
             '由 NAS 服务端下载、ffmpeg 去广告元数据并把文件时间改为当前时间。</div>' +
-            '<div class="gm-dl-field"><label>已下载记录</label>' +
-            '<button type="button" class="gm-dl-clear">清空（' + historyCount() + '）</button></div>' +
             '<div class="gm-dl-modal-actions">' +
+            '<button type="button" class="gm-dl-reset">恢复默认</button>' +
             '<button type="button" class="gm-dl-cancel">关闭</button>' +
             '<button type="button" class="gm-dl-primary gm-dl-save">保存</button>' +
             '</div></div>';
 
         document.body.appendChild(mask);
 
-        mask.querySelector('[name="saveAs"]').value = s.saveAs ? '1' : '0';
-        mask.querySelector('[name="maxQuality"]').value = String(s.maxQuality);
-        mask.querySelector('[name="titleSource"]').value = s.titleSource;
-        mask.querySelector('[name="pushEnabled"]').value = s.pushEnabled ? '1' : '0';
+        /** 把一份设置渲染到表单（打开面板与「恢复默认」共用） */
+        function fillForm(v) {
+            mask.querySelector('[name="concurrency"]').value = v.concurrency;
+            mask.querySelector('[name="startGapSec"]').value = v.startGapSec;
+            mask.querySelector('[name="saveAs"]').value = v.saveAs ? '1' : '0';
+            mask.querySelector('[name="subDir"]').value = v.subDir;
+            mask.querySelector('[name="maxQuality"]').value = String(v.maxQuality);
+            mask.querySelector('[name="titleSource"]').value = v.titleSource;
+            mask.querySelector('[name="retry"]').value = v.retry;
+            mask.querySelector('[name="cacheTTL"]').value = Math.round(v.cacheTTL / 60000);
+            mask.querySelector('[name="requestGapMin"]').value = v.requestGap[0];
+            mask.querySelector('[name="requestGapMax"]').value = v.requestGap[1];
+            mask.querySelector('[name="historyLimit"]').value = v.historyLimit;
+            mask.querySelector('[name="pushEnabled"]').value = v.pushEnabled ? '1' : '0';
+            mask.querySelector('[name="pushEndpoint"]').value = v.pushEndpoint;
+            mask.querySelector('[name="pushApiKey"]').value = v.pushApiKey;
+        }
+
+        fillForm(s);
 
         function close() { mask.remove(); }
 
         mask.querySelector('.gm-dl-cancel').addEventListener('click', close);
         mask.addEventListener('click', function (event) {
             if (event.target === mask) close();
+        });
+
+        // 恢复默认：只重置表单，点「保存」后才写入
+        mask.querySelector('.gm-dl-reset').addEventListener('click', function () {
+            fillForm(normalizeSettings(null, CONFIG));
+            toast('已恢复默认值，点「保存」生效');
         });
 
         mask.querySelector('.gm-dl-clear').addEventListener('click', function () {
@@ -1884,6 +1957,10 @@
         });
 
         mask.querySelector('.gm-dl-save').addEventListener('click', function () {
+            var gapMin = parseInt(mask.querySelector('[name="requestGapMin"]').value, 10);
+            var gapMax = parseInt(mask.querySelector('[name="requestGapMax"]').value, 10);
+            var cacheMinutes = parseFloat(mask.querySelector('[name="cacheTTL"]').value);
+
             var next = saveSettings({
                 concurrency: mask.querySelector('[name="concurrency"]').value,
                 startGapSec: mask.querySelector('[name="startGapSec"]').value,
@@ -1892,6 +1969,9 @@
                 maxQuality: mask.querySelector('[name="maxQuality"]').value,
                 retry: mask.querySelector('[name="retry"]').value,
                 titleSource: mask.querySelector('[name="titleSource"]').value,
+                cacheTTL: isNaN(cacheMinutes) ? undefined : Math.round(cacheMinutes * 60000),
+                requestGap: [isNaN(gapMin) ? undefined : gapMin, isNaN(gapMax) ? undefined : gapMax],
+                historyLimit: mask.querySelector('[name="historyLimit"]').value,
                 pushEnabled: mask.querySelector('[name="pushEnabled"]').value === '1',
                 pushEndpoint: mask.querySelector('[name="pushEndpoint"]').value,
                 pushApiKey: mask.querySelector('[name="pushApiKey"]').value,
@@ -1913,17 +1993,20 @@
         var path = location.pathname;
         if (path === '/watch') {
             injectStyles();
+            ensureSettingsFab();
             setupWatchPage();
             refreshPushUi();
             return;
         }
         if (path === '/download') {
             injectStyles();
+            ensureSettingsFab();
             setupDownloadPage();
             return;
         }
         if (document.querySelector(CARD_SELECTOR)) {
             injectStyles();
+            ensureSettingsFab();
             setupListPage();
         }
     }

@@ -811,7 +811,7 @@ async function run() {
 
     await test('设置面板可修改并发数并持久化到 localStorage', () => {
         const page = createPage('search-latest-release.html', SEARCH_URL);
-        page.document.querySelector('[data-act="settings"]').click();
+        page.document.querySelector('.gm-dl-fab').click();
         const modal = page.document.querySelector('.gm-dl-modal');
         assert.ok(modal, '未打开设置面板');
         assert.strictEqual(modal.querySelector('[name="titleSource"]').value, 'h3', '标题来源默认应为 #shareBtn-title');
@@ -832,7 +832,7 @@ async function run() {
         assert.strictEqual(saved.saveAs, true);
         assert.strictEqual(saved.titleSource, 'og');
 
-        page.document.querySelector('[data-act="settings"]').click();
+        page.document.querySelector('.gm-dl-fab').click();
         assert.strictEqual(page.document.querySelector('[name="concurrency"]').value, '3', '再次打开应回显');
         assert.strictEqual(page.document.querySelector('[name="titleSource"]').value, 'og', '标题来源应回显');
         page.window.close();
@@ -1071,7 +1071,7 @@ async function run() {
         dispatchStorage(page.window, 'hanime1-dl:settings:v1', JSON.stringify({
             concurrency: 2, startGapSec: 3, titleSource: 'h3',
         }));
-        page.document.querySelector('[data-act="settings"]').click();
+        page.document.querySelector('.gm-dl-fab').click();
 
         const modal = page.document.querySelector('.gm-dl-modal');
         assert.strictEqual(modal.querySelector('[name="concurrency"]').value, '2');
@@ -1163,7 +1163,7 @@ async function run() {
         const dockPush = page.document.querySelector('.gm-dl-dock-right [data-act="push"]');
         assert.strictEqual(dockPush.hidden, true);
 
-        page.document.querySelector('[data-act="settings"]').click();
+        page.document.querySelector('.gm-dl-fab').click();
         const modal = page.document.querySelector('.gm-dl-modal');
         modal.querySelector('[name="pushEnabled"]').value = '1';
         modal.querySelector('[name="pushEndpoint"]').value = '192.168.1.10:10093/';
@@ -1179,6 +1179,100 @@ async function run() {
     });
 
     /* ---------------------------------------------------------------- */
+    await test('右下角设置按钮在播放页/下载页/列表页都存在', () => {
+        const cases = [
+            ['watch-100001.html', WATCH_100001],
+            ['download-100001.html', DOWNLOAD_100001],
+            ['search-latest-release.html', SEARCH_URL],
+        ];
+        cases.forEach(([fixture, url]) => {
+            const page = createPage(fixture, url);
+            const fab = page.document.querySelector('.gm-dl-fab');
+            assert.ok(fab, '缺少右下角设置按钮：' + url);
+            assert.strictEqual(fab.getAttribute('aria-label'), '设置');
+            fab.click();
+            assert.ok(page.document.querySelector('.gm-dl-modal'), '点击后应打开设置面板：' + url);
+            page.window.close();
+        });
+    });
+
+    await test('列表页工具条不再重复提供设置入口', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        const right = page.document.querySelector('.gm-dl-dock-right');
+        assert.ok(right.querySelector('[data-act="start"]'), '应保留开始下载');
+        assert.strictEqual(right.querySelector('[data-act="settings"]'), null, '工具条里不应再有设置按钮');
+        assert.strictEqual(page.document.querySelectorAll('.gm-dl-fab').length, 1, '设置按钮只应有一个');
+        page.window.close();
+    });
+
+    await test('设置面板包含全部设置项并持久化新增项', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        page.document.querySelector('.gm-dl-fab').click();
+        const modal = page.document.querySelector('.gm-dl-modal');
+
+        ['concurrency', 'startGapSec', 'saveAs', 'subDir', 'maxQuality', 'titleSource', 'retry',
+            'cacheTTL', 'requestGapMin', 'requestGapMax', 'historyLimit',
+            'pushEnabled', 'pushEndpoint', 'pushApiKey'].forEach((name) => {
+            assert.ok(modal.querySelector('[name="' + name + '"]'), '缺少设置项：' + name);
+        });
+        assert.ok(modal.querySelector('.gm-dl-clear'), '缺少「清空已下载记录」');
+        assert.strictEqual(modal.querySelectorAll('.gm-dl-group').length, 3, '设置应分为 3 组');
+
+        assert.strictEqual(modal.querySelector('[name="cacheTTL"]').value, '10', '默认直链缓存 10 分钟');
+        assert.strictEqual(modal.querySelector('[name="historyLimit"]').value, '2000', '默认记录上限 2000');
+
+        modal.querySelector('[name="cacheTTL"]').value = '30';
+        modal.querySelector('[name="requestGapMin"]').value = '900';
+        modal.querySelector('[name="requestGapMax"]').value = '300';   // 倒序应自动交换
+        modal.querySelector('[name="historyLimit"]').value = '500';
+        modal.querySelector('.gm-dl-save').click();
+
+        const saved = JSON.parse(page.window.localStorage.getItem(SETTINGS_KEY) || '{}');
+        assert.strictEqual(saved.cacheTTL, 30 * 60000, '缓存分钟应换算为毫秒');
+        assert.deepStrictEqual(saved.requestGap, [300, 900], '间隔应被校正为升序');
+        assert.strictEqual(saved.historyLimit, 500);
+
+        page.document.querySelector('.gm-dl-fab').click();
+        const again = page.document.querySelector('.gm-dl-modal');
+        assert.strictEqual(again.querySelector('[name="cacheTTL"]').value, '30', '应回显分钟数');
+        assert.strictEqual(again.querySelector('[name="requestGapMin"]').value, '300');
+        assert.strictEqual(again.querySelector('[name="requestGapMax"]').value, '900');
+        assert.strictEqual(again.querySelector('[name="historyLimit"]').value, '500');
+        page.window.close();
+    });
+
+    await test('恢复默认只重置表单，保存后才写入', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+                    concurrency: 2, cacheTTL: 60 * 60000, historyLimit: 300, __v: 2,
+                }));
+            },
+        });
+        page.document.querySelector('.gm-dl-fab').click();
+        const modal = page.document.querySelector('.gm-dl-modal');
+        assert.strictEqual(modal.querySelector('[name="cacheTTL"]').value, '60');
+
+        modal.querySelector('.gm-dl-reset').click();
+        assert.strictEqual(modal.querySelector('[name="cacheTTL"]').value, '10', '恢复默认应回到 10 分钟');
+        assert.strictEqual(modal.querySelector('[name="historyLimit"]').value, '2000');
+        assert.strictEqual(modal.querySelector('[name="concurrency"]').value, '6');
+
+        let stored = JSON.parse(page.window.localStorage.getItem(SETTINGS_KEY) || '{}');
+        assert.strictEqual(stored.cacheTTL, 60 * 60000, '未点保存前不应改写存储');
+
+        modal.querySelector('.gm-dl-save').click();
+        stored = JSON.parse(page.window.localStorage.getItem(SETTINGS_KEY) || '{}');
+        assert.strictEqual(stored.cacheTTL, 10 * 60000, '保存后写入默认值');
+        assert.strictEqual(stored.historyLimit, 2000);
+
+        page.document.querySelector('.gm-dl-fab').click();
+        const reopened = page.document.querySelector('.gm-dl-modal');
+        reopened.querySelector('.gm-dl-cancel').click();
+        assert.strictEqual(page.document.querySelector('.gm-dl-modal'), null, '关闭按钮应关闭面板');
+        page.window.close();
+    });
+
     console.log('\n===== ' + passed + ' passed, ' + failures.length + ' failed =====');
     if (failures.length) {
         failures.forEach((f) => console.error('FAIL: ' + f));
