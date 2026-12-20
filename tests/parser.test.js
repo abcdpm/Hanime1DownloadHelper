@@ -46,6 +46,8 @@ function loadParsers() {
             progressValue: progressValue,
             normalizeSettings: normalizeSettings,
             mergeSyncedHistory: mergeSyncedHistory,
+            mergeCheckedState: mergeCheckedState,
+            isCheckedEntry: isCheckedEntry,
             addHistoryEntry: addHistoryEntry
         };
     `)();
@@ -516,6 +518,56 @@ test('mergeSyncedHistory 合并服务端已下载记录（只增不改）', () =
     );
     // 空输入
     assert.deepStrictEqual(P.mergeSyncedHistory(null, null, 1), { history: {}, added: [] });
+});
+
+test('mergeCheckedState：每个 ID 后写胜出（LWW）且同刻取消优先', () => {
+    const base = {
+        '100001': { on: true, at: 100 },
+        '100002': { on: false, at: 100 },
+        '100003': { on: true, at: 100 },
+    };
+
+    const merged = P.mergeCheckedState(base, {
+        '100001': { on: false, at: 101 },   // 更新的取消
+        '100002': { on: true, at: 99 },     // 更旧的勾选 → 忽略
+        '100004': { on: true, at: 50 },     // 新 ID
+        '100003': { on: false, at: 100 },   // 同刻：取消优先
+    });
+
+    assert.strictEqual(merged['100001'].on, false, '更新的取消应生效');
+    assert.strictEqual(merged['100002'].on, false, '更旧的写入不应覆盖');
+    assert.strictEqual(merged['100003'].on, false, '同一时刻取消优先');
+    assert.strictEqual(merged['100004'].on, true, '新 ID 应写入');
+    assert.strictEqual(base['100001'].on, true, '不得修改入参');
+    assert.strictEqual(base['100004'], undefined, '不得修改入参');
+});
+
+test('mergeCheckedState：脏数据丢弃，且不设过期/上限（旧条目全部保留）', () => {
+    const clean = P.mergeCheckedState({
+        '': { on: true, at: 1 },
+        '100001': null,
+        '100002': { on: true, at: 'x' },
+        '100003': { on: 1, at: '50' },
+    }, null);
+    assert.deepStrictEqual(Object.keys(clean), ['100003'], '非法条目应被丢弃');
+    assert.strictEqual(clean['100003'].on, true, 'on 应归一为布尔');
+
+    // 不设上限：3000 条合并后一条不掉
+    const many = {};
+    for (let i = 0; i < 3000; i++) many['id' + i] = { on: i % 2 === 0, at: 1000 + i };
+    const out = P.mergeCheckedState(many, { id0: { on: false, at: 999999 } });
+    assert.strictEqual(Object.keys(out).length, 3000, '不设上限：不得淘汰任何条目');
+    assert.strictEqual(out.id0.on, false);
+    assert.strictEqual(out.id1.on, false);
+    assert.strictEqual(out.id2999.on, false);
+
+    // 不设过期：很旧的勾选也不会被清掉
+    const ancient = P.mergeCheckedState({ old: { on: true, at: 1 } }, { fresh: { on: true, at: Date.now() } });
+    assert.strictEqual(ancient.old.on, true, '没有 TTL：旧勾选必须保留');
+    assert.strictEqual(P.isCheckedEntry(ancient, 'old'), true);
+    assert.strictEqual(P.isCheckedEntry(ancient, 'fresh'), true);
+    assert.strictEqual(P.isCheckedEntry(ancient, 'nope'), false);
+    assert.strictEqual(P.isCheckedEntry(null, 'old'), false);
 });
 
 test('addHistoryEntry 去重，重复下载更新为最新记录', () => {

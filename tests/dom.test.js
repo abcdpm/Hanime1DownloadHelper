@@ -712,6 +712,8 @@ async function run() {
         const css = page.document.getElementById('gm-dl-style').textContent;
         assert.ok(/\.gm-dl-btn\{[^}]*top:6px;left:6px/.test(css), '下载按钮应在左上角');
         assert.ok(/\.gm-dl-check-wrap\{[^}]*top:6px;right:6px/.test(css), '勾选框应在右上角');
+        assert.ok(/\.gm-dl-check\{[^}]*width:22px;height:22px/.test(css), '复选框应为 22px（比 18px 大一号）');
+        assert.ok(/\.gm-dl-check\[aria-checked="true"\]::after\{[^}]*font-size:14px/.test(css), '勾号字号应同步放大到 14px');
         assert.ok(/\.gm-dl-badge\{[^}]*left:6px;bottom:8px/.test(css), '已下载徽章应在左下角并上移');
         assert.ok(/\.gm-thumb-ctl\{[^}]*pointer-events:none/.test(css), '浮层不应拦截封面点击');
 
@@ -1371,6 +1373,162 @@ async function run() {
         assert.ok(payload[id], '回传记录应包含刚下载的视频：' + JSON.stringify(payload));
         assert.ok(payload[id].fileName, '回传记录应带文件名');
         assert.ok(payload[id].at, '回传记录应带时间');
+        page.window.close();
+    });
+
+    /* ---------------------------------------------------------------- */
+    console.log('\n[13] 勾选状态记忆（跨刷新 / 多标签页）');
+
+    const CHECKS_KEY = 'hanime1-dl:checked:v1';
+
+    await test('勾选写入 localStorage，刷新页面后恢复', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        const card = videoCards(page.document)[0];
+        const id = card.getAttribute('data-gm-video');
+        click(page.window, card.querySelector('.gm-dl-check'));
+
+        const stored = JSON.parse(page.window.localStorage.getItem(CHECKS_KEY) || '{}');
+        assert.ok(stored[id] && stored[id].on === true, '应写入勾选记录：' + JSON.stringify(stored));
+        assert.ok(stored[id].at > 0, '应带时间戳');
+        page.window.close();
+
+        const reloaded = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => win.localStorage.setItem(CHECKS_KEY, JSON.stringify(stored)),
+        });
+        const restored = reloaded.document.querySelector('[data-gm-video="' + id + '"]');
+        assert.strictEqual(restored.querySelector('.gm-dl-check').getAttribute('aria-checked'), 'true', '刷新后应恢复勾选');
+        assert.strictEqual(reloaded.document.querySelector('.gm-dl-count').textContent, '已选 1');
+        const start = reloaded.document.querySelector('.gm-dl-start');
+        assert.strictEqual(start.textContent, '本地下载 (1)');
+        assert.strictEqual(start.disabled, false, '恢复勾选后按钮应可用');
+        assert.strictEqual(
+            reloaded.document.querySelector('.gm-dl-dock-right [data-act="push"]').textContent,
+            '推送到下载服务 (1)'
+        );
+        reloaded.window.close();
+    });
+
+    await test('取消勾选写入墓碑，刷新后不恢复', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        const card = videoCards(page.document)[0];
+        const id = card.getAttribute('data-gm-video');
+        const check = card.querySelector('.gm-dl-check');
+
+        click(page.window, check);
+        click(page.window, check);
+        assert.strictEqual(check.getAttribute('aria-checked'), 'false', '两次点击应取消勾选');
+
+        const stored = JSON.parse(page.window.localStorage.getItem(CHECKS_KEY) || '{}');
+        assert.strictEqual(stored[id].on, false, '应写入取消墓碑，而不是删掉条目');
+        assert.ok(stored[id].at > 0);
+        page.window.close();
+
+        const reloaded = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => win.localStorage.setItem(CHECKS_KEY, JSON.stringify(stored)),
+        });
+        const restored = reloaded.document.querySelector('[data-gm-video="' + id + '"]');
+        assert.strictEqual(restored.querySelector('.gm-dl-check').getAttribute('aria-checked'), 'false', '刷新后不应恢复勾选');
+        assert.strictEqual(reloaded.document.querySelector('.gm-dl-count').textContent, '已选 0');
+        reloaded.window.close();
+    });
+
+    await test('多标签页：写入时合并而非覆盖其它标签页的勾选', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(CHECKS_KEY, JSON.stringify({
+                    '999001': { on: true, at: Date.now() - 5000 },
+                }));
+            },
+        });
+        const card = videoCards(page.document)[0];
+        const id = card.getAttribute('data-gm-video');
+        click(page.window, card.querySelector('.gm-dl-check'));
+
+        const stored = JSON.parse(page.window.localStorage.getItem(CHECKS_KEY) || '{}');
+        assert.strictEqual(stored[id].on, true, '本页勾选应写入');
+        assert.strictEqual(stored['999001'].on, true, '不得抹掉其它标签页的勾选');
+        page.window.close();
+    });
+
+    await test('其它标签页改动勾选后本页 storage 事件立即同步', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL);
+        const cards = videoCards(page.document);
+        const id0 = cards[0].getAttribute('data-gm-video');
+        const id1 = cards[1].getAttribute('data-gm-video');
+
+        const next = {};
+        next[id0] = { on: true, at: Date.now() };
+        next[id1] = { on: false, at: Date.now() };
+        page.window.dispatchEvent(new page.window.StorageEvent('storage', {
+            key: CHECKS_KEY,
+            newValue: JSON.stringify(next),
+        }));
+
+        assert.strictEqual(cards[0].querySelector('.gm-dl-check').getAttribute('aria-checked'), 'true', '其它标签页勾选应同步');
+        assert.strictEqual(cards[1].querySelector('.gm-dl-check').getAttribute('aria-checked'), 'false');
+        assert.strictEqual(page.document.querySelector('.gm-dl-count').textContent, '已选 1');
+        page.window.close();
+    });
+
+    await test('已下载的卡片不恢复勾选，并把存储里的勾选改成取消', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(HISTORY_KEY, JSON.stringify({
+                    '100101': { title: 'x', fileName: 'x.mp4', quality: 1080, at: 1 },
+                }));
+                win.localStorage.setItem(CHECKS_KEY, JSON.stringify({
+                    '100101': { on: true, at: 100 },
+                    '100102': { on: true, at: 100 },
+                }));
+            },
+        });
+
+        const done = page.document.querySelector('[data-gm-video="100101"]');
+        assert.strictEqual(done.querySelector('.gm-dl-check').getAttribute('aria-checked'), 'false', '已下载卡片不恢复勾选');
+        const other = page.document.querySelector('[data-gm-video="100102"]');
+        assert.strictEqual(other.querySelector('.gm-dl-check').getAttribute('aria-checked'), 'true', '未下载的应恢复');
+
+        const stored = JSON.parse(page.window.localStorage.getItem(CHECKS_KEY) || '{}');
+        assert.strictEqual(stored['100101'].on, false, '应补写取消墓碑');
+        assert.strictEqual(stored['100102'].on, true, '未下载的不受影响');
+        page.window.close();
+    });
+
+    await test('本地下载完成后自动取消勾选，刷新不复活', async () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, { autoComplete: true });
+        const card = videoCards(page.document)[0];
+        const id = card.getAttribute('data-gm-video');
+        click(page.window, card.querySelector('.gm-dl-check'));
+        assert.strictEqual(card.querySelector('.gm-dl-check').getAttribute('aria-checked'), 'true');
+
+        card.querySelector('.gm-dl-btn').click();
+        await waitFor(() => card.classList.contains('gm-dl-downloaded'), '下载完成并标记已下载');
+        assert.strictEqual(card.querySelector('.gm-dl-check').getAttribute('aria-checked'), 'false', '完成后应取消勾选');
+
+        const stored = JSON.parse(page.window.localStorage.getItem(CHECKS_KEY) || '{}');
+        assert.strictEqual(stored[id].on, false, '应写入取消墓碑');
+        page.window.close();
+    });
+
+    await test('全选未下载与取消全选都会持久化勾选状态', () => {
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            mutate: (doc, win) => {
+                win.localStorage.setItem(HISTORY_KEY, JSON.stringify({
+                    '100101': { title: 'x', fileName: 'x.mp4', quality: 1080, at: 1 },
+                }));
+            },
+        });
+
+        click(page.window, page.document.querySelector('[data-act="select-undownloaded"]'));
+        let stored = JSON.parse(page.window.localStorage.getItem(CHECKS_KEY) || '{}');
+        assert.notStrictEqual(stored['100101'] && stored['100101'].on, true, '已下载的不能被全选勾上');
+        const others = Object.keys(stored).filter((id) => id !== '100101');
+        assert.ok(others.length >= 2, '未下载卡片应写入勾选：' + JSON.stringify(stored));
+        assert.ok(others.every((id) => stored[id].on === true), '所有未下载卡片应为勾选状态');
+
+        click(page.window, page.document.querySelector('[data-act="clear"]'));
+        stored = JSON.parse(page.window.localStorage.getItem(CHECKS_KEY) || '{}');
+        assert.ok(others.every((id) => stored[id].on === false), '取消全选应写入取消墓碑');
         page.window.close();
     });
 

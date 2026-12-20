@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      5.2.0
+// @version      5.3.0
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -46,6 +46,7 @@
 
     var STORAGE_SETTINGS = 'hanime1-dl:settings:v1';
     var STORAGE_HISTORY = 'hanime1-dl:history:v1';
+    var STORAGE_CHECKED = 'hanime1-dl:checked:v1';   // 勾选状态：{ videoId: { on, at } }（按 ID 全局，不设过期/上限）
     var STORAGE_LOCK_PREFIX = 'hanime1-dl:lock:';
     var SETTINGS_VERSION = 2;   // 设置结构版本：v2 起默认标题来源由 <title> 改为 #shareBtn-title
 
@@ -429,6 +430,51 @@
 
         return { history: out, added: added };
     }
+
+    /**
+     * 合并两份「勾选状态」：每个视频 ID 各自「后写胜出」（LWW，比 at），
+     * at 相等时「取消优先」（避免误复活）；不同 ID 互不影响。
+     * 按需求**不设过期时间、不设条数上限**：旧条目一律保留，不做淘汰。
+     * @param {Object} current 已存储的 { videoId: { on:boolean, at:number } }
+     * @param {Object} patch   本次变更 { videoId: { on:boolean, at:number } }
+     * @returns {Object} 合并后的新对象（不修改入参）
+     */
+    function mergeCheckedState(current, patch) {
+        function read(map) {
+            var out = {};
+            if (!map || typeof map !== 'object') return out;
+            Object.keys(map).forEach(function (key) {
+                var id = String(key || '').trim();
+                var item = map[key];
+                if (!id || !item || typeof item !== 'object') return;
+                var at = Number(item.at);
+                if (!isFinite(at) || at < 0) return;
+                out[id] = { on: !!item.on, at: at };
+            });
+            return out;
+        }
+
+        var base = read(current);
+        var incoming = read(patch);
+        Object.keys(incoming).forEach(function (id) {
+            var next = incoming[id];
+            var prev = base[id];
+            if (!prev || next.at > prev.at) {
+                base[id] = next;
+            } else if (next.at === prev.at && !next.on) {
+                base[id] = next;   // 同一时刻：取消优先
+            }
+        });
+        return base;
+    }
+
+    /** 某个视频当前是否处于「已勾选」状态 */
+    function isCheckedEntry(map, videoId) {
+        var id = String(videoId || '').trim();
+        if (!id || !map || typeof map !== 'object') return false;
+        var item = map[id];
+        return !!(item && item.on);
+    }
     // ==GM-TEST-END==
 
 
@@ -541,6 +587,48 @@
         return Object.keys(getHistory()).length;
     }
 
+    /* ---- 勾选状态持久化（按视频 ID 全局，跨刷新 / 跨标签页，不设过期/上限） ---- */
+    var checkedCache = null;
+    var lastCheckedAt = 0;
+
+    function normalizeChecked(raw) {
+        return mergeCheckedState(raw, {});
+    }
+
+    function getChecked() {
+        if (!checkedCache) checkedCache = normalizeChecked(readStorage(STORAGE_CHECKED, null));
+        return checkedCache;
+    }
+
+    function isCheckedId(videoId) {
+        return isCheckedEntry(getChecked(), videoId);
+    }
+
+    /** 本轮写入用的时间戳：保证同一标签页内单调递增（同毫秒连续操作也能分出先后） */
+    function nextCheckedAt() {
+        var now = Date.now();
+        if (now <= lastCheckedAt) now = lastCheckedAt + 1;
+        lastCheckedAt = now;
+        return now;
+    }
+
+    /** 合并写入勾选状态：先读最新再 patch 合并，绝不整块覆盖其它标签页的改动 */
+    function saveCheckedPatch(patch) {
+        var latest = normalizeChecked(readStorage(STORAGE_CHECKED, null));
+        var merged = mergeCheckedState(latest, patch);
+        checkedCache = merged;
+        writeStorage(STORAGE_CHECKED, merged);
+        return merged;
+    }
+
+    function markChecked(videoId, on) {
+        var id = String(videoId || '').trim();
+        if (!id) return;
+        var patch = {};
+        patch[id] = { on: !!on, at: nextCheckedAt() };
+        saveCheckedPatch(patch);
+    }
+
     /* ---- 多标签页：同一视频的短锁 + 变更同步 ---- */
     function lockKey(videoId) {
         return STORAGE_LOCK_PREFIX + videoId;
@@ -595,6 +683,38 @@
         updateDockState();
     }
 
+    /** 把持久化的勾选状态应用到当前页卡片；已下载的跳过并补写「取消」墓碑 */
+    function applyCheckedToCards() {
+        var map = getChecked();
+        var stale = {};
+        var now = 0;
+        Array.prototype.forEach.call(document.querySelectorAll(CARD_SELECTOR), function (card) {
+            var id = card.getAttribute(HISTORY_BTN_ATTR);
+            if (!id) return;
+            var check = card.querySelector('.gm-dl-check');
+            if (check && check._gmManual) return;   // 本次会话里用户手动勾选的已下载卡片，不被恢复逻辑覆盖
+            var wanted = isCheckedEntry(map, id);
+            if (wanted && isDownloaded(id)) {
+                if (!now) now = nextCheckedAt();
+                stale[id] = { on: false, at: now };
+                wanted = false;
+            }
+            setCardSelected(card, wanted);
+        });
+        if (Object.keys(stale).length) saveCheckedPatch(stale);
+        updateDockState();
+    }
+
+    /** 用户手动切换某张卡片的勾选：更新 DOM 并持久化（点击与 change 事件共用） */
+    function userSetCardSelected(card, selected) {
+        setCardSelected(card, selected);
+        var id = card.getAttribute(HISTORY_BTN_ATTR);
+        var check = card.querySelector('.gm-dl-check');
+        if (check) check._gmManual = !!(selected && id && isDownloaded(id));
+        if (id) markChecked(id, selected);
+        updateDockState();
+    }
+
     /** 其他标签页改了设置/下载记录时，同步内存缓存与页面 UI */
     function setupCrossTabSync() {
         if (typeof window.addEventListener !== 'function') return;
@@ -606,6 +726,9 @@
             if (event.key === STORAGE_HISTORY) {
                 historyCache = parseJson(event.newValue, {});
                 refreshDownloadedCards();
+            } else if (event.key === STORAGE_CHECKED) {
+                checkedCache = normalizeChecked(parseJson(event.newValue, null));
+                applyCheckedToCards();
             } else if (event.key === STORAGE_SETTINGS) {
                 settingsCache = normalizeSettings(parseJson(event.newValue, null), CONFIG);
                 updateDockState();
@@ -721,9 +844,9 @@
 .gm-dl-btn[data-state="done"]{background:#28a745;opacity:1}
 .gm-dl-btn[data-state="error"]{background:#dc3545;opacity:1}
 .gm-dl-check-wrap{position:absolute;top:6px;right:6px;z-index:21;line-height:0}
-.gm-dl-check{width:18px;height:18px;margin:0;padding:0;border:2px solid #fff;border-radius:4px;background:rgba(0,0,0,.55);cursor:pointer;box-sizing:border-box;position:relative;appearance:none;-webkit-appearance:none;outline:none}
+.gm-dl-check{width:22px;height:22px;margin:0;padding:0;border:2px solid #fff;border-radius:5px;background:rgba(0,0,0,.55);cursor:pointer;box-sizing:border-box;position:relative;appearance:none;-webkit-appearance:none;outline:none}
 .gm-dl-check[aria-checked="true"]{background:#007bff;border-color:#007bff}
-.gm-dl-check[aria-checked="true"]::after{content:"✓";position:absolute;left:0;top:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;font-size:12px;line-height:1;color:#fff}
+.gm-dl-check[aria-checked="true"]::after{content:"✓";position:absolute;left:0;top:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;font-size:14px;line-height:1;color:#fff}
 .gm-dl-downloaded{opacity:.45}
 .gm-dl-downloaded .gm-dl-check{cursor:not-allowed}
 .gm-dl-badge{position:absolute;left:6px;bottom:8px;z-index:21;background:rgba(40,167,69,.95);color:#fff;font-size:11px;line-height:1.6;padding:0 6px;border-radius:4px;pointer-events:none}
@@ -1334,10 +1457,25 @@
         if (!ids || !ids.length) return;
         var wanted = {};
         ids.forEach(function (id) { wanted[id] = true; });
+        var patch = {};
+        var now = 0;
         Array.prototype.forEach.call(document.querySelectorAll(CARD_SELECTOR), function (card) {
             var id = card.getAttribute(HISTORY_BTN_ATTR);
-            if (id && wanted[id]) setCardSelected(card, false);
+            if (!id || !wanted[id]) return;
+            if (cardSelected(card) || isCheckedId(id)) {
+                if (!now) now = nextCheckedAt();
+                patch[id] = { on: false, at: now };
+            }
+            setCardSelected(card, false);
         });
+        // 不在当前页但被勾选过的 id 也要落墓碑，避免刷新/翻页后复活
+        ids.forEach(function (id) {
+            var key = String(id || '').trim();
+            if (!key || patch[key] || !isCheckedId(key)) return;
+            if (!now) now = nextCheckedAt();
+            patch[key] = { on: false, at: now };
+        });
+        if (Object.keys(patch).length) saveCheckedPatch(patch);
     }
 
     /** 本机（非服务端）下载记录快照：只上传最近的若干条，避免请求过大 */
@@ -1742,10 +1880,13 @@
                 // 控件位于卡片 <a> 内：阻止默认跳转；勾选状态由脚本维护（避免与 <a> 的原生激活冲突）
                 event.preventDefault();
                 event.stopPropagation();
-                this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
-                updateDockState();
+                var owner = this.closest ? this.closest(CARD_SELECTOR) : null;
+                if (owner) userSetCardSelected(owner, this.getAttribute('aria-checked') !== 'true');
             });
-            check.addEventListener('change', updateDockState);
+            check.addEventListener('change', function () {
+                var owner = this.closest ? this.closest(CARD_SELECTOR) : null;
+                if (owner) userSetCardSelected(owner, cardSelected(owner));
+            });
             wrap.appendChild(check);
             overlay.appendChild(wrap);
 
@@ -1761,7 +1902,7 @@
 
             setCardDownloaded(card, isDownloaded(videoId));
         }
-        updateDockState();
+        applyCheckedToCards();
     }
 
     function cardSelected(card) {
@@ -1788,7 +1929,11 @@
             badge.remove();
         }
 
-        if (downloaded) setCardSelected(card, false);
+        if (downloaded) {
+            setCardSelected(card, false);
+            var id = card.getAttribute(HISTORY_BTN_ATTR);
+            if (id && isCheckedId(id)) markChecked(id, false);
+        }
     }
 
     /** 下载完成后，把页面上同一视频的所有卡片标记为“已下载” */
@@ -1870,18 +2015,36 @@
 
     /** 全选未下载：已下载的不会自动勾选（仍可手动勾选） */
     function selectUndownloaded() {
+        var patch = {};
+        var now = 0;
         Array.prototype.forEach.call(document.querySelectorAll(CARD_SELECTOR), function (card) {
             var id = card.getAttribute(HISTORY_BTN_ATTR);
             if (!id) return;
-            setCardSelected(card, !isDownloaded(id));
+            var want = !isDownloaded(id);
+            setCardSelected(card, want);
+            if (want !== isCheckedId(id)) {
+                if (!now) now = nextCheckedAt();
+                patch[id] = { on: want, at: now };
+            }
         });
+        if (Object.keys(patch).length) saveCheckedPatch(patch);
         updateDockState();
     }
 
     function clearSelection() {
+        var patch = {};
+        var now = 0;
         Array.prototype.forEach.call(document.querySelectorAll(CARD_SELECTOR), function (card) {
+            if (cardSelected(card)) {
+                var id = card.getAttribute(HISTORY_BTN_ATTR);
+                if (id) {
+                    if (!now) now = nextCheckedAt();
+                    patch[id] = { on: false, at: now };
+                }
+            }
             setCardSelected(card, false);
         });
+        if (Object.keys(patch).length) saveCheckedPatch(patch);
         updateDockState();
     }
 
