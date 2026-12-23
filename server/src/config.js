@@ -39,6 +39,10 @@ const DEFAULTS = {
     resolver: true,
     resolveBase: 'https://hanime1.me',
     resolveCookie: '',              // 可选：浏览器 Cookie（命中 Cloudflare 人机验证/登录墙时使用）
+
+    // ---- 管理页「安装油猴脚本」引导链接（可在部署时改成本地/镜像地址）----
+    userscriptUrl: 'https://github.com/abcdpm/Hanime1DownloadHelper/raw/refs/heads/main/hanime1-download-helper.user.js',
+    userscriptMirrorUrl: 'https://cdn.jsdelivr.net/gh/abcdpm/Hanime1DownloadHelper@main/hanime1-download-helper.user.js',
     publicUrl: '',                  // 仅用于 Web UI 展示
     logLimit: 500,
 };
@@ -66,6 +70,8 @@ const ENV_MAP = {
     HF_RESOLVER: 'resolver',
     HF_RESOLVE_BASE: 'resolveBase',
     HF_RESOLVE_COOKIE: 'resolveCookie',
+    HF_USERSCRIPT_URL: 'userscriptUrl',
+    HF_USERSCRIPT_MIRROR_URL: 'userscriptMirrorUrl',
     HF_PUBLIC_URL: 'publicUrl',
     HF_LOG_LIMIT: 'logLimit',
 };
@@ -141,6 +147,9 @@ class Config {
         d.apiKey = String(d.apiKey || '').trim();
         d.resolveBase = String(d.resolveBase || DEFAULTS.resolveBase).trim().replace(/\/+$/, '') || DEFAULTS.resolveBase;
         d.resolveCookie = String(d.resolveCookie || '').trim();
+        d.userscriptUrl = String(d.userscriptUrl || DEFAULTS.userscriptUrl).trim() || DEFAULTS.userscriptUrl;
+        d.userscriptMirrorUrl = String(d.userscriptMirrorUrl || DEFAULTS.userscriptMirrorUrl).trim()
+            || DEFAULTS.userscriptMirrorUrl;
     }
 
     get(key) {

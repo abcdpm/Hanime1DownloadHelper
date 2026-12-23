@@ -47,6 +47,21 @@
         .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
         label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #a9a9a9; }
         .hidden { display: none !important; }
+        a.btn { display: inline-block; text-decoration: none; background: #2f2f2f; color: #eee; border: 1px solid #3f3f3f; border-radius: 6px; padding: 6px 12px; font-size: 13px; }
+        a.btn:hover { background: #3a3a3a; }
+        a.btn.primary { background: #007bff; border-color: #007bff; color: #fff; }
+        code { background: #242424; border: 1px solid #333; border-radius: 4px; padding: 1px 6px; font-size: 12px; word-break: break-all; }
+        .hint { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: #3b2f0b; border: 1px solid #7a5b12; color: #f6e2a8; font-size: 12px; line-height: 1.6; }
+        .modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .62); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
+        .modal-card { width: 580px; max-width: 100%; max-height: 86vh; overflow: auto; background: #1b1b1b; border: 1px solid #262626; border-radius: 10px; padding: 16px 18px; box-shadow: 0 16px 48px rgba(0, 0, 0, .6); }
+        .modal-card h2 { font-size: 15px; margin: 0 0 10px; }
+        .steps { margin: 0 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+        .steps li { margin-bottom: 10px; }
+        .toasts { position: fixed; top: 14px; right: 14px; z-index: 200; display: flex; flex-direction: column; gap: 8px; max-width: min(440px, calc(100vw - 28px)); }
+        .toast { padding: 10px 12px; border-radius: 8px; background: #1f2937; color: #e5e7eb; border-left: 3px solid #60a5fa; font-size: 12px; line-height: 1.55; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); cursor: pointer; }
+        .toast[data-type="success"] { border-left-color: #34d399; }
+        .toast[data-type="warn"] { border-left-color: #fbbf24; background: #2b2410; }
+        .toast[data-type="error"] { border-left-color: #f87171; background: #2b1214; }
     </style>
 </head>
 
@@ -56,6 +71,7 @@
         <span class="badge" id="version">v-</span>
         <span class="badge ok" id="health">连接中…</span>
         <span class="spacer"></span>
+        <button type="button" class="primary" id="installGuide" title="安装油猴脚本（Tampermonkey）到浏览器">安装油猴脚本</button>
         <label class="muted" for="key">API Key</label>
         <input id="key" type="password" placeholder="X-API-Key" style="width:220px">
         <button id="saveKey">保存</button>
@@ -83,6 +99,7 @@
                         <option value="cancelled">已取消</option>
                     </select>
                 </div>
+                <div id="browserHint" class="hint hidden"></div>
                 <table>
                     <thead>
                         <tr>
@@ -120,6 +137,49 @@
             </div>
         </div>
     </main>
+
+    <div id="installModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="installTitle">
+        <div class="modal-card">
+            <h2 id="installTitle">安装油猴脚本（Tampermonkey）</h2>
+            <ol class="steps">
+                <li><b>装扩展</b>：浏览器先安装 Tampermonkey（脚本管理器）
+                    <div class="row" style="margin-top:6px">
+                        <a class="btn" href="https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo" target="_blank" rel="noopener">Chrome 商店</a>
+                        <a class="btn" href="https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd" target="_blank" rel="noopener">Edge 商店</a>
+                        <a class="btn" href="https://addons.mozilla.org/firefox/addon/tampermonkey/" target="_blank" rel="noopener">Firefox 商店</a>
+                        <span class="muted">或在扩展商店搜索「Tampermonkey」</span>
+                    </div>
+                </li>
+                <li><b>装脚本</b>：点下面的安装链接，Tampermonkey 会打开安装页，确认「安装」即可
+                    <div class="row" style="margin-top:6px">
+                        <a class="btn primary" id="installScriptGithub" href="#" target="_blank" rel="noopener">GitHub 安装（主）</a>
+                        <a class="btn" id="installScriptMirror" href="#" target="_blank" rel="noopener">jsDelivr 安装（国内备用）</a>
+                        <button type="button" id="installCopyScript">复制脚本地址</button>
+                    </div>
+                    <div class="muted" style="margin-top:4px">脚本通过 @updateURL/@downloadURL 指向本仓库，安装后可在油猴面板检查更新。</div>
+                </li>
+                <li><b>配脚本</b>：打开任意 hanime1.me 页面 → 油猴菜单「设置」
+                    <div class="row" style="margin-top:6px">
+                        <span class="muted">NAS 地址：</span><code id="installEndpoint">-</code>
+                        <button type="button" id="installCopyEndpoint">复制地址</button>
+                    </div>
+                    <div class="row" style="margin-top:6px">
+                        <span class="muted">API Key：</span><code id="installKey">-</code>
+                        <button type="button" id="installCopyKey">复制 Key</button>
+                    </div>
+                    <div class="muted" style="margin-top:6px">
+                        在脚本设置里开启「推送到 NAS」→ 填入上面的 NAS 地址与 API Key → 勾选「自动同步记录」→ 保存。
+                        之后播放页/列表页会出现绿色的「推送到下载服务」按钮。
+                    </div>
+                </li>
+            </ol>
+            <div class="row" style="justify-content:flex-end">
+                <button type="button" id="installClose">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
 
     <script src="app.js"></script>
 </body>

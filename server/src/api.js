@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readJsonBody, safeFileName, ensureMp4, buildFileName, randomId, nowIso } = require('./util');
+const { isUrlFresh } = require('./resolver');
 
 const VERSION = require('../package.json').version;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -193,15 +194,25 @@ function createHandler(ctx) {
                 return;
             }
 
-            // ---------- 批量重试失败任务（逐条重新解析过期直链） ----------
+            // ---------- 批量重试失败任务（逐条重新解析过期直链；被站点 403 拦截的等浏览器自动刷新） ----------
             if (req.method === 'POST' && pathname === '/api/tasks/retry-failed') {
                 const total = store.count({ status: 'error' });
                 const batch = store.list({ status: 'error', limit: 50 });
                 let refreshed = 0;
                 let queued = 0;
+                let blocked = 0;
                 const skipped = [];
                 await Promise.all(batch.map(async (task) => {
-                    if (await queue.refreshTaskUrl(task)) refreshed++;
+                    const stale = !isUrlFresh(task.url) || /HTTP (403|404|410)\b/i.test(String(task.error || ''));
+                    const r = await queue.refreshTaskUrl(task);
+                    if (r.ok) refreshed++;
+                    if (!r.ok && r.blocked) {
+                        blocked++;
+                        if (stale) {   // 旧直链注定 410：不再入队白试，交给浏览器侧 renew
+                            skipped.push(task.id);
+                            return;
+                        }
+                    }
                     if (queue.retry(task.id)) queued++;
                     else skipped.push(task.id);
                 }));
@@ -211,6 +222,7 @@ function createHandler(ctx) {
                     processed: batch.length,
                     queued,
                     refreshed,
+                    blocked,
                     skipped,
                 });
                 return;
@@ -235,7 +247,14 @@ function createHandler(ctx) {
                     sendJson(res, 400, { error: '直链地址不合法' });
                     return;
                 }
-                const patch = { url: freshUrl, resolvedAt: nowIso(), resolvedFrom: 'userscript' };
+                const patch = {
+                    url: freshUrl,
+                    resolvedAt: nowIso(),
+                    resolvedFrom: 'userscript',
+                    needsBrowserResolve: false,
+                    resolveBlockedAt: '',
+                    resolveError: '',
+                };
                 if (body.quality != null) patch.quality = parseInt(body.quality, 10) || task.quality || 0;
                 if (body.fileName) patch.fileName = ensureMp4(safeFileName(String(body.fileName)));
                 if (body.referer) patch.referer = String(body.referer);
@@ -258,10 +277,34 @@ function createHandler(ctx) {
                     return;
                 }
                 if (isRetry && req.method === 'POST') {
+                    if (ACTIVE_STATUS.indexOf(task.status) !== -1) {
+                        sendJson(res, 409, { ok: false, error: '任务进行中' });
+                        return;
+                    }
                     // 旧任务的直链已过期（HTTP 410）：先按 videoId 重新解析拿新签名直链
-                    const refreshed = await queue.refreshTaskUrl(task);
+                    const stale = !isUrlFresh(task.url) || /HTTP (403|404|410)\b/i.test(String(task.error || ''));
+                    const r = await queue.refreshTaskUrl(task);
+                    if (!r.ok && r.blocked && stale) {
+                        // 服务端被站点 403 拦截：旧直链重试也必然 410，直接提示走浏览器自动刷新
+                        sendJson(res, 200, {
+                            ok: false,
+                            queued: false,
+                            refreshed: false,
+                            blocked: true,
+                            needsBrowserResolve: true,
+                            error: '直链已过期，且 NAS 重新解析被站点 403 拦截：请打开 hanime1.me 页面由油猴自动刷新直链后重新下载',
+                            task: store.get(id),
+                        });
+                        return;
+                    }
                     const queued = queue.retry(id);
-                    sendJson(res, queued ? 200 : 409, { ok: queued, refreshed, task: store.get(id) });
+                    sendJson(res, queued ? 200 : 409, {
+                        ok: queued,
+                        queued,
+                        refreshed: r.ok,
+                        blocked: r.blocked,
+                        task: store.get(id),
+                    });
                     return;
                 }
                 if (req.method === 'GET') {
@@ -309,6 +352,8 @@ function createHandler(ctx) {
                             title: task.title,
                             error: task.error || '',
                             attempts: task.attempts || 0,
+                            needsBrowserResolve: !!task.needsBrowserResolve,
+                            resolveError: task.resolveError || '',
                             updatedAt: task.finishedAt || task.updatedAt || '',
                         });
                     }

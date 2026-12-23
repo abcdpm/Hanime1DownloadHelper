@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 服务端回归测试：node server/test/run-tests.js
+ * 服务端回归测试：node tests/server.test.js
  * 覆盖：配置/超时策略、工具函数、API Key、任务存储、视频处理参数、队列重试与取消、HTTP API 端到端
  */
 const assert = require('assert');
@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 
-const SRC = path.join(__dirname, '..', 'src');
+const SRC = path.join(__dirname, '..', 'server', 'src');
 const { Config, DEFAULTS, computeTimeoutMs } = require(path.join(SRC, 'config'));
 const { Logger } = require(path.join(SRC, 'logger'));
 const { KeyStore, safeEqual } = require(path.join(SRC, 'keys'));
@@ -317,6 +317,13 @@ async function run() {
         assert.strictEqual(c.expiresAt, 4102444800000);
     });
 
+    await test('默认配置包含管理页「安装油猴脚本」引导 URL', () => {
+        assert.ok(/^https:\/\/github\.com\/abcdpm\/Hanime1DownloadHelper\/.*hanime1-download-helper\.user\.js$/.test(DEFAULTS.userscriptUrl),
+            '默认 GitHub 安装地址不对：' + DEFAULTS.userscriptUrl);
+        assert.ok(/^https:\/\/cdn\.jsdelivr\.net\/gh\/abcdpm\/Hanime1DownloadHelper@main\//.test(DEFAULTS.userscriptMirrorUrl),
+            '默认 jsDelivr 备用地址不对：' + DEFAULTS.userscriptMirrorUrl);
+    });
+
     await test('resolver.resolve：下载页优先、回退播放页、人机验证报错、可关闭', async () => {
         const site = http.createServer((req, res) => {
             const u = new URL(req.url, 'http://x');
@@ -329,6 +336,9 @@ async function run() {
                 res.end('<html><body>请登录后查看</body></html>');
             } else if (u.pathname === '/watch' && u.searchParams.get('v') === '3') {
                 res.end('<video><source src="https://cdn.example.invalid/3-720p.mp4?secure=z==,4102444800" size="720"></video>');
+            } else if ((u.pathname === '/download' || u.pathname === '/watch') && u.searchParams.get('v') === '4') {
+                res.statusCode = 403;
+                res.end('Forbidden');
             } else {
                 res.statusCode = 404;
                 res.end('nope');
@@ -355,6 +365,9 @@ async function run() {
             assert.strictEqual(fallback.quality, 720);
 
             await assert.rejects(() => resolver.resolve('2'), /人机验证/, 'Cloudflare 验证页应给出明确错误');
+
+            const blockedErr = await resolver.resolve('4').catch((e) => e);
+            assert.ok(blockedErr && blockedErr.blocked === true, '两页 403 应标记 blocked（供上层走浏览器刷新）');
 
             config.data.resolver = false;
             await assert.rejects(() => resolver.resolve('1'), /未开启/);
@@ -531,8 +544,10 @@ async function run() {
         process.env.HF_PROCESS = 'false';
         process.env.HF_CONCURRENCY = '2';
         process.env.HF_RETRY = '0';
+        process.env.HF_USERSCRIPT_URL = 'https://example.invalid/custom.user.js';
+        process.env.HF_USERSCRIPT_MIRROR_URL = 'https://example.invalid/custom-mirror.user.js';
 
-        const { bootstrap } = require('../server');
+        const { bootstrap } = require('../server/server');
         const svc = bootstrap();
         if (!svc.server.listening) await new Promise((r) => svc.server.once('listening', r));
         const port = svc.server.address().port;
@@ -553,6 +568,19 @@ async function run() {
             assert.ok(/管理页脚本/.test(appText), '前端脚本应可访问');
             assert.ok(/exclude/.test(appText) && /toggleDone/.test(appText), '前端应带「隐藏已完成」逻辑');
             assert.ok(/retryFailed/.test(appText) && /retry-failed/.test(appText), '前端应带「重试失败任务」逻辑');
+
+            // ---- 管理页「安装油猴脚本」引导：按钮/弹窗 + 可配置 URL ----
+            assert.ok(/id="installGuide"/.test(pageHtml), '管理页应有「安装油猴脚本」按钮');
+            assert.ok(/id="installModal"/.test(pageHtml), '管理页应有安装引导弹窗');
+            assert.ok(/id="installScriptGithub"/.test(pageHtml) && /id="installScriptMirror"/.test(pageHtml), '弹窗应有两条安装链接');
+            assert.ok(/bindInstallModal/.test(appText) && /userscriptUrl/.test(appText), '前端应绑定安装引导与 userscriptUrl');
+            assert.ok(!/\balert\(/.test(appText), '前端不应再用 alert 弹窗（改用 toast 通知栏）');
+            assert.ok(/function notify\(/.test(appText) && /id="toasts"/.test(pageHtml), '应有 toast 通知栏');
+            assert.ok(/id="browserHint"/.test(pageHtml) && /renderBrowserHint/.test(appText), '应有「需浏览器刷新直链」提示条');
+
+            const cfgRes = await fetch(base + '/api/config', { headers: auth }).then((r) => r.json());
+            assert.strictEqual(cfgRes.config.userscriptUrl, 'https://example.invalid/custom.user.js', 'HF_USERSCRIPT_URL 应生效');
+            assert.strictEqual(cfgRes.config.userscriptMirrorUrl, 'https://example.invalid/custom-mirror.user.js');
 
             // ---- favicon 标签页图标 ----
             assert.ok(/rel="icon"/.test(pageHtml), 'index.html 应声明 favicon');
@@ -682,6 +710,7 @@ async function run() {
             [
                 'HF_DATA_DIR', 'HF_DOWNLOAD_DIR', 'HF_API_KEY', 'HF_PORT',
                 'HF_PROCESS', 'HF_CONCURRENCY', 'HF_RETRY',
+                'HF_USERSCRIPT_URL', 'HF_USERSCRIPT_MIRROR_URL',
             ].forEach((key) => { delete process.env[key]; });
         }
     });
@@ -732,7 +761,7 @@ async function run() {
         process.env.HF_RESOLVER = 'true';
         process.env.HF_RESOLVE_BASE = siteBase;
 
-        const { bootstrap } = require('../server');
+        const { bootstrap } = require('../server/server');
         const svc = bootstrap();
         if (!svc.server.listening) await new Promise((r) => svc.server.once('listening', r));
         const base = 'http://127.0.0.1:' + svc.server.address().port;
@@ -826,6 +855,108 @@ async function run() {
             const none = await fetch(base + '/api/tasks/retry-failed', { method: 'POST', headers: auth }).then((r) => r.json());
             assert.strictEqual(none.total, 0);
             assert.strictEqual(none.queued, 0);
+        } finally {
+            await svc.queue.stop();
+            await new Promise((r) => svc.server.close(r));
+            await new Promise((r) => cdn.close(r));
+            await new Promise((r) => site.close(r));
+            [
+                'HF_DATA_DIR', 'HF_DOWNLOAD_DIR', 'HF_API_KEY', 'HF_PORT',
+                'HF_PROCESS', 'HF_CONCURRENCY', 'HF_RETRY', 'HF_RESOLVER', 'HF_RESOLVE_BASE',
+            ].forEach((key) => { delete process.env[key]; });
+        }
+    });
+
+    await test('站点 403 拦截：retry/retry-failed 不再用旧链白试，标记 needsBrowserResolve + 冷却 + renew 修复', async () => {
+        const dataDir = tmpDir('block-data-');
+        const dlDir = tmpDir('block-dl-');
+        const video = Buffer.alloc(32 * 1024, 9);
+
+        const cdn = http.createServer((req, res) => {
+            if (/\/gone\.mp4/.test(req.url)) {
+                res.writeHead(410, { 'Content-Type': 'text/plain' });
+                res.end('Gone');
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': video.length });
+            res.end(video);
+        });
+        await new Promise((r) => cdn.listen(0, '127.0.0.1', r));
+        const cdnBase = 'http://127.0.0.1:' + cdn.address().port;
+
+        let siteHits = 0;
+        const site = http.createServer((req, res) => {
+            siteHits++;
+            res.writeHead(403, { 'Content-Type': 'text/plain' });
+            res.end('Forbidden');
+        });
+        await new Promise((r) => site.listen(0, '127.0.0.1', r));
+        const siteBase = 'http://127.0.0.1:' + site.address().port;
+
+        process.env.HF_DATA_DIR = dataDir;
+        process.env.HF_DOWNLOAD_DIR = dlDir;
+        process.env.HF_API_KEY = 'block-key';
+        process.env.HF_PORT = '0';
+        process.env.HF_PROCESS = 'false';
+        process.env.HF_CONCURRENCY = '1';
+        process.env.HF_RETRY = '0';
+        process.env.HF_RESOLVER = 'true';
+        process.env.HF_RESOLVE_BASE = siteBase;
+        delete process.env.HF_USERSCRIPT_URL;
+        delete process.env.HF_USERSCRIPT_MIRROR_URL;
+
+        const { bootstrap } = require('../server/server');
+        const svc = bootstrap();
+        if (!svc.server.listening) await new Promise((r) => svc.server.once('listening', r));
+        const base = 'http://127.0.0.1:' + svc.server.address().port;
+        const auth = { 'X-API-Key': 'block-key', 'Content-Type': 'application/json' };
+
+        try {
+            // 1) 过期任务 → 下载 410 → error
+            const created = await fetch(base + '/api/tasks', {
+                method: 'POST', headers: auth,
+                body: JSON.stringify({ videoId: '888001', title: '被拦任务', quality: 1080, url: cdnBase + '/gone.mp4' }),
+            }).then((r) => r.json());
+            const id = created.created[0];
+            assert.strictEqual((await waitTask(base, id, auth)).status, 'error');
+
+            // 2) 单任务 retry：resolver 两页 403 → blocked + needsBrowserResolve，且不入队
+            const r1 = await fetch(base + '/api/tasks/' + id + '/retry', { method: 'POST', headers: auth }).then((r) => r.json());
+            assert.strictEqual(r1.ok, false, '被拦时不应入队');
+            assert.strictEqual(r1.blocked, true);
+            assert.strictEqual(r1.needsBrowserResolve, true);
+            assert.ok(/403/.test(r1.error || ''), '应给出浏览器刷新提示：' + r1.error);
+            const afterRetry = await fetch(base + '/api/tasks/' + id, { headers: auth }).then((r) => r.json());
+            assert.strictEqual(afterRetry.task.status, 'error', '任务应保持失败等待浏览器刷新');
+            assert.strictEqual(afterRetry.task.needsBrowserResolve, true, '任务应标记 needsBrowserResolve');
+            assert.ok(siteHits >= 2, '首次解析应访问两页（403）：' + siteHits);
+
+            // 3) 冷却：紧接着再次 retry / retry-failed 不再请求站点
+            const hitsBefore = siteHits;
+            const r2 = await fetch(base + '/api/tasks/' + id + '/retry', { method: 'POST', headers: auth }).then((r) => r.json());
+            assert.strictEqual(r2.blocked, true);
+            const bulk = await fetch(base + '/api/tasks/retry-failed', { method: 'POST', headers: auth }).then((r) => r.json());
+            assert.strictEqual(bulk.total, 1);
+            assert.strictEqual(bulk.blocked, 1, '批量应统计被拦数');
+            assert.strictEqual(bulk.queued, 0, '被拦且过期的任务不应入队');
+            assert.strictEqual(siteHits, hitsBefore, '冷却期内不应再请求站点：' + siteHits + ' vs ' + hitsBefore);
+
+            // 4) /api/sync 的 failed 带 needsBrowserResolve（油猴据此在浏览器内重新解析）
+            const sync = await fetch(base + '/api/sync', { headers: auth }).then((r) => r.json());
+            const item = sync.failed.find((f) => f.id === id);
+            assert.ok(item && item.needsBrowserResolve === true, 'sync.failed 应带 needsBrowserResolve');
+            assert.ok(/403/.test(item.resolveError || ''), '应带 resolveError 便于排查');
+
+            // 5) 油猴回填 renew 后清理标记并成功下载
+            const renewed = await fetch(base + '/api/tasks/' + id + '/renew', {
+                method: 'POST', headers: auth,
+                body: JSON.stringify({ url: cdnBase + '/888001-1080p.mp4?secure=a==,4102444800', quality: 1080 }),
+            }).then((r) => r.json());
+            assert.strictEqual(renewed.ok, true);
+            const done = await waitTask(base, id, auth);
+            assert.strictEqual(done.status, 'done', 'renew 后应成功：' + done.error);
+            assert.strictEqual(done.resolvedFrom, 'userscript');
+            assert.strictEqual(done.needsBrowserResolve, false);
         } finally {
             await svc.queue.stop();
             await new Promise((r) => svc.server.close(r));

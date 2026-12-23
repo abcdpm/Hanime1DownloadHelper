@@ -219,6 +219,7 @@ class Resolver {
             { url: this.base + '/watch?v=' + id, tag: 'watch-page' },
         ];
         const errors = [];
+        let blockedPages = 0;
 
         for (const page of pages) {
             let res;
@@ -229,11 +230,13 @@ class Resolver {
                 continue;
             }
             if (res.status !== 200) {
+                if ([403, 429, 503].indexOf(res.status) !== -1) blockedPages++;
                 errors.push(page.url + ' → HTTP ' + res.status);
                 continue;
             }
             const html = String(res.body || '');
             if (/cf-browser-verification|Just a moment|challenge-platform|cf_chl_opt/i.test(html)) {
+                blockedPages++;
                 errors.push(page.url + ' → 被站点人机验证拦截（可设置 HF_RESOLVE_COOKIE）');
                 continue;
             }
@@ -256,6 +259,7 @@ class Resolver {
 
         const err = new Error('重新解析直链失败：' + errors.join('；'));
         err.status = 502;
+        err.blocked = blockedPages > 0;   // 站点 403 / 人机验证：NAS 直连被拦，需浏览器侧刷新
         throw err;
     }
 }

@@ -1,7 +1,20 @@
+# 依赖与运行时数据
 node_modules
 data
 downloads
+# 测试与开发文件
 test
-.env
-*.log
+tests
+.vscode
+# 版本控制与日志
 .git
+.gitignore
+*.log
+# 秘密文件：只放行示例
+.env
+.env.*
+!.env.example
+# 镜像与编排/发布脚本（不需要进镜像上下文）
+Dockerfile*
+docker-compose*.yml
+build-and-push.*

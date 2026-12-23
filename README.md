@@ -119,6 +119,9 @@ Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）
 
 <https://github.com/abcdpm/Hanime1DownloadHelper/raw/refs/heads/main/hanime1-download-helper.user.js>
 
+> 也可以在部署好的管理页（`http://<NAS_IP>:10093/`）点右上角 **「安装油猴脚本」**：弹窗给出 Tampermonkey 商店入口、
+> GitHub / jsDelivr 两条安装链接、当前服务地址与 API Key 的一键复制（链接可用 `HF_USERSCRIPT_URL` / `HF_USERSCRIPT_MIRROR_URL` 覆盖）。
+
 > **维护须知**：`@name` 必须保持 `Hanime1 专用视频直链提取` 不变（**不要加括号后缀**）。
 > 油猴用 `@name` + `@namespace` 识别脚本，名字一变就会被当成另一个脚本、无法覆盖更新；
 > 发版只需递增 `@version`。回归测试「`@name` 保持稳定」会拦住这类改动。
@@ -151,13 +154,20 @@ Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）
 
 ```bash
 cd server
-./build-and-push.sh 1.1.0      # Windows: build-and-push.bat（构建并推送 <版本> + latest）
+cp .env.example .env           # 首次：填写 DOCKER_USER / IMAGE_NAME / VERSION（VERSION 严格 X.Y.Z）
+./build-and-push.sh            # 默认 patch +1（1.2.0 → 1.2.1）：构建并推送 :<新版本> 与 :latest，成功后才回写 .env
+# Windows: build-and-push.bat（参数/行为与 .sh 一致）
+# 其它常用参数：--no-push（只构建）/ --no-bump（用当前 VERSION）/ --dry-run（只打印命令）/ --allow-overwrite
+#               --platform linux/amd64,linux/arm64（多架构自动走 docker buildx --push）
 scp .env docker-compose.yml nas:/path/to/server/
 ssh nas 'cd /path/to/server && docker compose pull && docker compose up -d'
 docker logs hanime1-download-server    # 首次启动打印 API Key（也写入 data/api-key.txt）
 ```
 
-`docker-compose.yml` 默认映射 `10093:8787`，挂载 `./data`（配置/任务/Key）与 `./downloads`（成品视频）。
+- `docker-compose.yml` 默认映射 `10093:8787`，挂载 `./data`（配置/任务/Key）与 `./downloads`（成品视频）；
+  镜像为 `${DOCKER_USER:-llllalex}/${IMAGE_NAME:-hanime1-download-server}:${VERSION:-latest}`——复制 `.env` 后版本即锁定，未设 `VERSION` 时才回退 `:latest`。
+- `server/.vscode/tasks.json` + `settings.json` 提供 **Build & Push / Build Only / Dry Run** 三个任务按钮（Task Buttons 扩展）。
+- 旧键名 `DOCKERHUB_USER` / `IMAGE_TAG` 与位置参数 `./build-and-push.sh 1.1.0 myuser` 已弃用，统一改用 `.env` 标准键（`DOCKER_USER` / `IMAGE_NAME` / `VERSION`）。
 
 ### 构建加速（中国大陆）
 
@@ -167,13 +177,13 @@ docker logs hanime1-download-server    # 首次启动打印 API Key（也写入 
 |---|---|---|
 | apt（ffmpeg） | `mirrors.tuna.tsinghua.edu.cn` | `--build-arg APT_MIRROR=mirrors.aliyun.com` |
 | npm | `https://registry.npmmirror.com` | `--build-arg NPM_REGISTRY=https://registry.npmjs.org` |
-| 基础镜像 | `node:20-bookworm-slim` | `--build-arg BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim` |
+| 基础镜像 | `node:20.20.2-bookworm-slim` | `--build-arg BASE_IMAGE=docker.m.daocloud.io/library/node:20.20.2-bookworm-slim` |
 
-`build-and-push.sh` / `.bat` 已把这三项作为**同名环境变量**透传，例如：
+`build-and-push.sh` / `.bat` 已把这三项作为**同名环境变量**（或 `.env` 同名键）透传，例如：
 
 ```bash
-APT_MIRROR=mirrors.aliyun.com ./build-and-push.sh 1.1.0
-BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.sh 1.1.0
+APT_MIRROR=mirrors.aliyun.com ./build-and-push.sh
+BASE_IMAGE=docker.m.daocloud.io/library/node:20.20.2-bookworm-slim ./build-and-push.sh
 ```
 
 > 实测（本仓库 CI 环境）：换成清华源后 `apt-get install ffmpeg` 由**卡住数分钟**降到 **约 50 秒**，
@@ -194,7 +204,9 @@ BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.s
 | `HF_RETRY` | `2` | 失败重试次数 |
 | `HF_RESOLVER` | `true` | 重试时自动重新解析过期直链（抓取站点页面） |
 | `HF_RESOLVE_BASE` | `https://hanime1.me` | 重新解析所用站点地址（测试/镜像可改） |
-| `HF_RESOLVE_COOKIE` | 空 | 可选浏览器 Cookie（命中 Cloudflare 人机验证/登录墙时用；不会出现在 Web 配置里） |
+| `HF_RESOLVE_COOKIE` | 空 | 可选浏览器 Cookie（命中 Cloudflare 人机验证/登录墙时用；不会出现在 Web 配置里；`cf_clearance` 常与浏览器 IP 绑定，NAS 侧多半无效） |
+| `HF_USERSCRIPT_URL` | GitHub raw 安装地址 | 管理页「安装油猴脚本」弹窗主安装链接 |
+| `HF_USERSCRIPT_MIRROR_URL` | jsDelivr 地址 | 管理页安装弹窗备用链接（国内加速） |
 | `HF_API_KEY` | 空 | 留空则首次启动自动生成 |
 
 **十分钟以上的视频不会被误杀**：总超时 = `max(10 分钟, 体积MB × 1.5s)`，封顶 6 小时；
@@ -217,10 +229,10 @@ BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.s
 | POST | `/api/tasks` | 新建任务（单条或数组，最多 100） |
 | GET | `/api/tasks` | 列表 + 统计；支持 `?status=`、`?exclude=done`（隐藏已完成）、`?limit=`（默认 200，最大 2000），返回 `hidden`（被排除条数） |
 | DELETE | `/api/tasks/:id` | 取消（`?remove=1` 同时删除记录） |
-| POST | `/api/tasks/:id/retry` | 重试；带 `videoId` 时先自动重新解析过期直链再入队，返回 `{ok, refreshed, task}` |
-| POST | `/api/tasks/retry-failed` | 批量重试失败任务（每次最多 50 个，逐个自动重新解析直链；返回 `{total, processed, queued, refreshed, skipped}`） |
-| POST | `/api/tasks/:id/renew` | 浏览器回填新直链（`{url, quality, fileName, referer}`）并重新入队，油猴自动修复 410 用 |
-| GET | `/api/sync` | 同步：已完成任务 + 浏览器本地记录 + 下载中 + **失败任务 `failed`**（油猴据此自动修复 410） |
+| POST | `/api/tasks/:id/retry` | 重试；带 `videoId` 时先自动重新解析过期直链再入队，返回 `{ok, queued, refreshed, blocked, task}`；被站点 403 拦且旧链已过期时返回 `{ok:false, blocked:true, needsBrowserResolve:true, error}` 且不入队 |
+| POST | `/api/tasks/retry-failed` | 批量重试失败任务（每次最多 50 个，逐个自动重新解析；被 403 拦且过期的跳过入队等浏览器刷新；返回 `{total, processed, queued, refreshed, blocked, skipped}`） |
+| POST | `/api/tasks/:id/renew` | 浏览器回填新直链（`{url, quality, fileName, referer}`）并重新入队，同时清除 `needsBrowserResolve` 等标记 |
+| GET | `/api/sync` | 同步：已完成任务 + 浏览器本地记录 + 下载中 + 失败任务 `failed`（含 `needsBrowserResolve` / `resolveError`，油猴据此自动修复） |
 | PUT | `/api/state` | 合并浏览器上传的本地下载记录（双向同步） |
 | GET / PUT | `/api/config` | 读写运行配置 |
 
@@ -244,7 +256,10 @@ BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.s
 - 任务列表右上角有 **「隐藏已完成」** 按钮：一键隐藏所有 `完成` 状态的任务（走服务端 `?exclude=done`，
   不受默认 200 条截断影响），按钮会显示 `已隐藏 N 个`；开关状态记在 `localStorage`（`hanime1-nas:hideDone`），刷新保持。
 - 顶部统计行始终是全量数据（`任务共 266 · 完成 257 · 失败 9 · 并发 2`）。
-- 任务列表右上角另有 **「重试失败任务」** 按钮：一键重试所有 `失败` 任务，过期直链（403/404/410）会自动重新解析成新签名直链再下载。
+- 任务列表右上角另有 **「重试失败任务」** 按钮：点击后立即执行（**无二次确认**），结果以右上角 **toast 通知栏**反馈（自动消失）；
+  若 NAS 被站点 403 拦截，会提示需由浏览器刷新并统计被拦个数。
+- 存在「被 403 拦住的过期直链」失败任务时，任务列表上方显示提示条（数量 + 油猴 ≥5.4.0 / 自动同步记录 / 打开 hanime1 页面 的操作指引）。
+- 页头有 **「安装油猴脚本」** 按钮：弹窗三步引导（装 Tampermonkey 扩展 → GitHub / jsDelivr 安装脚本 + 复制地址 → 自动带出当前服务地址与 API Key 一键复制 + 配置步骤），Esc / 点遮罩 / 关闭按钮均可关闭。
 - 浏览器标签页图标（favicon）：`public/favicon.svg`（矢量，优先）+ `favicon.ico` / `favicon-32.png` / `apple-touch-icon.png`（兼容回退），蓝底白色下载箭头 + NAS 托盘 + 在线绿点。
 
 ### 油猴脚本设置
@@ -287,36 +302,43 @@ BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.s
 
 | 方式 | 操作 | 说明 |
 |---|---|---|
-| 单条重试 | 管理页任务行「重试」/ `POST /api/tasks/:id/retry` | 服务端按 `videoId` 重新抓取 `/download?v=`（回退 `/watch?v=`）解析出新直链 → 原文件名/标题任务直接重跑；响应里 `refreshed` 表示是否换到新链 |
-| 批量重试 | 管理页「重试失败任务」/ `POST /api/tasks/retry-failed` | 所有 `error` 任务逐个重新解析并入队（含过期和非过期失败） |
-| 浏览器自动修复 | 打开任意 hanime1 页面（并满足「自动同步记录」条件） | `/api/sync.failed` 里的 410 任务被油猴在浏览器内重新解析 → `POST /api/tasks/:id/renew` 回填新直链重新下载，无需手动操作 |
+| 单条重试 | 管理页任务行「重试」/ `POST /api/tasks/:id/retry` | 服务端按 `videoId` 重新抓取 `/download?v=`（回退 `/watch?v=`）解析新直链 → 原任务重跑（toast 反馈） |
+| 批量重试 | 管理页「重试失败任务」/ `POST /api/tasks/retry-failed` | 所有 `error` 任务逐个尝试重新解析并入队；被站点 403 拦截的会跳过并计数 |
+| 浏览器自动修复（**NAS 被 403 时的主要通道**） | 打开任意 hanime1 页面（油猴 ≥5.4.0 + 开启「自动同步记录」） | `/api/sync.failed` 中 `needsBrowserResolve` 或 `HTTP 403/404/410` 的任务被油猴在浏览器内重新解析 → `POST /api/tasks/:id/renew` 回填新直链并重新下载 |
 
-- 服务端解析逻辑与油猴解析一致（`data-url` / `<source>`、主版本优先、mp4 优先、`secure` 过期过滤、优先同画质）；
-- 服务端抓站被 Cloudflare 拦截时，可设 `HF_RESOLVE_COOKIE` 传浏览器 Cookie，或直接用「浏览器自动修复」；
-- 队列内部重试也会判断：链接已过期或上次失败为 `HTTP 403/404/410` → 下一次 attempt 前自动重新解析；
-- 旧任务没有 `videoId` 时无法自动解析（会按原 URL 重试，仍 410）——这种重新在播放页/列表页推送一次即可生成新任务；
-- 新任务的文件名仍按原规则生成（标题/画质），`resolveSource`/`resolvedAt` 记录在任务里便于排查。
+- **NAS 直连常被 Cloudflare 403 拦截**（日志 `重新解析直链失败：… → HTTP 403`）：此时服务端会标记任务 `needsBrowserResolve` 并进入 **10 分钟冷却**，`retry/retry-failed` 不再用注定 410 的旧直链白试，管理页 toast/提示条会引导走浏览器自动修复；
+- `HF_RESOLVE_COOKIE` 虽可传 Cookie，但 `cf_clearance` 通常绑定浏览器 IP/UA，NAS 侧往往仍 403，因此浏览器自动修复优先；
+- 服务端解析逻辑与油猴一致（`data-url` / `<source>`、主版本优先、mp4 优先、`secure` 过期过滤、优先同画质）；
+- 队列内部重试也判断：链接已过期或上次失败为 `HTTP 403/404/410` → 下一次 attempt 前尝试重新解析；被拦则立即结束等待浏览器；
+- 旧任务没有 `videoId` 时无法自动解析（仍 410）——在播放页/列表页重新推送一次即可；
+- 任务上会记录 `resolvedFrom` / `resolvedAt` / `needsBrowserResolve` / `resolveError` 便于排查。
 
 ## 测试
 
 ```bash
-# 解析层单测（零依赖，直接跑）
-node tests/parser.test.js
-
-# 全部测试（DOM 集成测试需要 jsdom；NAS 服务端测试无需依赖）
+# 项目内初始化（只有 jsdom 为测试开发依赖；NAS 服务端零依赖）
 npm i
+
+# 全量测试：parser → dom → admin → server
 npm test
 
-# 只跑某一部分
-npm run test:userscript
-npm run test:server
+# 五层总控（静态 → 单元 → 接口 → 回归 → 环境联动），产出 tests/test-report.md
+npm run test:report        # 等价 bash scripts/run-tests.sh
+# 也支持单独跑：
+npm run test:userscript    # parser + dom + admin
+npm run test:server        # tests/server.test.js
+bash scripts/test-userscript.sh --unit | --functional | --regression | --static | --gen-points
+bash scripts/test-server.sh --static | --all
+
+# 测试点矩阵：tests/test-points.md（新增需求 / 修 Bug 先补表再写用例）
 ```
 
 | 测试文件 | 用例 | 覆盖范围 |
 |---|---|---|
 | `tests/parser.test.js` | 72 | 直链解析、最高画质选择、版本变体、过期判断、样本时效性守护、标题清洗与「按配置取标题/回退」、**从详情页 HTML 解析标题（含实体解码/作者）**、**作者前缀补全**、**分辨率去重**、**推送 payload/地址规范化**、设置范围校正（含标题来源白名单/推送配置/**缓存时长·请求间隔·记录上限**）、下载记录去重/淘汰、**勾选状态 LWW 合并（同刻取消优先/脏数据丢弃/不设过期与上限）**、进度百分比、元数据、边界用例 |
-| `tests/dom.test.js` | 76 | 三个页面的按钮注入与位置、静默下载（`saveAs=false`）、文件名与**三种标题来源切换/补作者/分辨率去重/旧设置迁移/列表页用详情页标题与回退**、进度回写、失败与取消、过期重解析、队列/并发/出队、**封面控件布局与勾选/不跳转（含 22px 尺寸断言）**、勾选批量下载、已下载变灰、**勾选记忆（写入/墓碑/刷新恢复/多标签页合并与 storage 同步/已下载不恢复/下载完成自动取消/全选持久化）**、通知栏与重试、**右下角「本地下载 / 推送到下载服务 / 设置」（播放页/下载页只有设置）+ 全量设置项保存/回显/恢复默认**、**多标签页锁与跨页同步**、**推送下载服务（隐藏/单条/批量/失败/设置）+ 双向同步（服务端记录回填变灰/多标签页选主/本地记录回传）+ 过期直链 410 自动修复（自动解析→renew 回填 / 非 410 不触发）**、懒加载、幂等、无 `GM_download` 兜底 |
-| `server/test/run-tests.js` | 31 | 配置与**超时策略**、工具函数、API Key、任务存储/恢复/淘汰/**exclude 排除状态（先过滤再截断）**、ffmpeg 参数（清元数据/裁剪）、`touchNow`、**直链重新解析（候选/画质/过期/m3u8 偏好/下载页回退播放页/人机验证报错/可关闭）**、队列（成功/重试/失败/取消/并发）、**HTTP API 端到端**（推送→下载→落盘→文件时间重置、鉴权、去重、**exclude 隐藏已完成 + hidden 计数 + 管理页按钮**、**过期直链 410 端到端（retry 自动换链 / retry-failed 批量 / renew 回填 / sync.failed / 鉴权）**、**favicon.svg + favicon.ico + index 图标声明**、配置读写、删除） |
+| `tests/dom.test.js` | 77 | 三个页面的按钮注入与位置、静默下载（`saveAs=false`）、文件名与**三种标题来源切换/补作者/分辨率去重/旧设置迁移/列表页用详情页标题与回退**、进度回写、失败与取消、过期重解析、队列/并发/出队、**封面控件布局与勾选/不跳转（含 22px 尺寸断言）**、勾选批量下载、已下载变灰、**勾选记忆（写入/墓碑/刷新恢复/多标签页合并与 storage 同步/已下载不恢复/下载完成自动取消/全选持久化）**、通知栏与重试、**右下角「本地下载 / 推送到下载服务 / 设置」（播放页/下载页只有设置）+ 全量设置项保存/回显/恢复默认**、**多标签页锁与跨页同步**、**推送下载服务（隐藏/单条/批量/失败/设置）+ 双向同步（服务端记录回填变灰/多标签页选主/本地记录回传）+ 过期直链 410 自动修复（自动解析→renew 回填 / 非 410 不触发 / needsBrowserResolve 无 410 也触发）**、懒加载、幂等、无 `GM_download` 兜底 |
+| `tests/admin.test.js` | 4 | 管理页 UI（jsdom）：重试失败任务 → **toast 通知栏（无 alert/confirm）** + blocked 统计；`needsBrowserResolve` 提示条显隐；**「安装油猴脚本」弹窗**（链接来自配置、服务地址=origin、API Key 显示、Esc/遮罩关闭、未填 Key 提示、复制按钮回退 prompt） |
+| `tests/server.test.js` | 33 | 配置与**超时策略**（含默认 userscript 安装 URL）、工具函数、API Key、任务存储/恢复/淘汰/**exclude 排除状态（先过滤再截断）**、ffmpeg 参数（清元数据/裁剪）、`touchNow`、**直链重新解析（候选/画质/过期/m3u8 偏好/下载页回退播放页/人机验证报错/可关闭/403 标记 blocked）**、队列（成功/重试/失败/取消/并发）、**HTTP API 端到端**（推送→下载→落盘→文件时间重置、鉴权、去重、**exclude 隐藏已完成 + hidden 计数 + 管理页按钮**、**过期直链 410 端到端（retry 自动换链 / retry-failed 批量 / renew 回填 / sync.failed / 鉴权）**、**403 拦截端到端（blocked/冷却/needsBrowserResolve/不入队/renew 清理）**、**管理页安装引导 + toast + 提示条 + HF_USERSCRIPT_URL 覆盖**、**favicon.svg + favicon.ico + index 图标声明**、配置读写、删除） |
 
 测试基于 `tests/fixtures/` 下**脱敏后的固定样本**（**不依赖** `Sample/` 目录）：
 `watch-100001/100002`、`download-100001/100002`、`search-latest-release/upload`、`home`。

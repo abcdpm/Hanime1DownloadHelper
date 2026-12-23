@@ -1,81 +1,124 @@
 @echo off
 chcp 65001 >nul
+REM =====================================================================
+REM build-and-push.bat —— Windows 等价实现（与 build-and-push.sh 参数/行为一致）
+REM 用法: build-and-push.bat [--no-push] [--no-bump] [--dry-run] [--allow-overwrite] [--platform p1,p2]
+REM 退出码: 0 成功 ｜ 1 失败或状态不确定 ｜ 2 参数错误
+REM 前置: 已 docker login；.env 由 .env.example 复制（DOCKER_USER / IMAGE_NAME / VERSION）
+REM =====================================================================
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-set "DEFAULT_USER=llllalex"
-set "DEFAULT_TAG=1.0.0"
-set "IMAGE_NAME=hanime1-download-server"
+set "ENV_FILE=.env"
+set "PUSH=1"
+set "BUMP=1"
+set "DRY_RUN=0"
+set "ALLOW_OVERWRITE=0"
+set "PLATFORM="
+set "CLI_PLATFORM=0"
 
-set "FILE_USER="
-set "FILE_TAG="
-if exist ".env" (
-    for /f "usebackq tokens=1,2 delims==" %%a in (".env") do (
-        if /i "%%a"=="DOCKERHUB_USER" set "FILE_USER=%%b"
-        if /i "%%a"=="IMAGE_TAG" set "FILE_TAG=%%b"
+:parse
+if "%~1"=="" goto after_parse
+if /i "%~1"=="--no-push"  set "PUSH=0"
+if /i "%~1"=="--no-bump"  set "BUMP=0"
+if /i "%~1"=="--dry-run"  set "DRY_RUN=1"
+if /i "%~1"=="--allow-overwrite" set "ALLOW_OVERWRITE=1"
+if /i "%~1"=="--platform" ( set "PLATFORM=%~2" & set "CLI_PLATFORM=1" & shift )
+if /i "%~1"=="--help"     ( echo 用法: build-and-push.bat [--no-push] [--no-bump] [--dry-run] [--allow-overwrite] [--platform ^<p1,p2^>] & exit /b 0 )
+if /i "%~1"=="-h"         ( echo 用法: build-and-push.bat [--no-push] [--no-bump] [--dry-run] [--allow-overwrite] [--platform ^<p1,p2^>] & exit /b 0 )
+shift
+goto parse
+:after_parse
+
+if not exist "%ENV_FILE%" ( echo [error] 缺少 %ENV_FILE%：先执行 copy .env.example .env & exit /b 1 )
+
+set "DOCKER_USER="
+set "IMAGE_NAME="
+set "VERSION="
+set "DOCKERFILE="
+set "ENV_APT_MIRROR="
+set "ENV_NPM_REGISTRY="
+set "ENV_BASE_IMAGE="
+for /f "usebackq tokens=1,* delims==" %%A in ("%ENV_FILE%") do (
+  if /i "%%A"=="DOCKER_USER" set "DOCKER_USER=%%B"
+  if /i "%%A"=="IMAGE_NAME"  set "IMAGE_NAME=%%B"
+  if /i "%%A"=="VERSION"     set "VERSION=%%B"
+  if /i "%%A"=="DOCKERFILE"  set "DOCKERFILE=%%B"
+  if /i "%%A"=="APT_MIRROR"  set "ENV_APT_MIRROR=%%B"
+  if /i "%%A"=="NPM_REGISTRY" set "ENV_NPM_REGISTRY=%%B"
+  if /i "%%A"=="BASE_IMAGE"  set "ENV_BASE_IMAGE=%%B"
+  if /i "%%A"=="PLATFORM"   if "!CLI_PLATFORM!"=="0" if "!PLATFORM!"=="" set "PLATFORM=%%B"
+)
+if not defined DOCKERFILE set "DOCKERFILE=Dockerfile"
+if not defined PLATFORM set "PLATFORM=linux/amd64"
+if not defined APT_MIRROR set "APT_MIRROR=%ENV_APT_MIRROR%"
+if not defined APT_MIRROR set "APT_MIRROR=mirrors.tuna.tsinghua.edu.cn"
+if not defined NPM_REGISTRY set "NPM_REGISTRY=%ENV_NPM_REGISTRY%"
+if not defined NPM_REGISTRY set "NPM_REGISTRY=https://registry.npmmirror.com"
+if not defined BASE_IMAGE set "BASE_IMAGE=%ENV_BASE_IMAGE%"
+if not defined BASE_IMAGE set "BASE_IMAGE=node:20.20.2-bookworm-slim"
+if not defined DOCKER_USER ( echo [error] .env 缺少 DOCKER_USER & exit /b 1 )
+if not defined IMAGE_NAME  ( echo [error] .env 缺少 IMAGE_NAME & exit /b 1 )
+if not defined VERSION     ( echo [error] .env 缺少 VERSION & exit /b 1 )
+if /i "%DOCKER_USER%"=="CHANGE_ME" ( echo [error] .env 仍是占位值 CHANGE_ME & exit /b 1 )
+if /i "%IMAGE_NAME%"=="CHANGE_ME"  ( echo [error] .env 仍是占位值 CHANGE_ME & exit /b 1 )
+if not exist "%DOCKERFILE%" ( echo [error] 缺少 %DOCKERFILE% & exit /b 1 )
+echo %VERSION%| findstr /r "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul || ( echo [error] VERSION 必须是 X.Y.Z，当前: %VERSION% & exit /b 1 )
+
+set "IMAGE=%DOCKER_USER%/%IMAGE_NAME%"
+if "%BUMP%"=="1" (
+  for /f "tokens=1,2,3 delims=." %%a in ("!VERSION!") do ( set "MAJOR=%%a" & set "MINOR=%%b" & set "PATCH=%%c" )
+  set /a PATCH+=1
+  set "NEW_VER=!MAJOR!.!MINOR!.!PATCH!"
+) else ( set "NEW_VER=!VERSION!" )
+
+echo [build] 镜像 : %IMAGE%
+echo [build] 版本 : %VERSION% -^> %NEW_VER%
+echo [build] 平台 : %PLATFORM%
+echo [build] 加速 : 基础镜像 %BASE_IMAGE% ^| apt %APT_MIRROR% ^| npm %NPM_REGISTRY%
+
+REM ---- 多架构判定：含逗号必须 buildx --push ----
+set "MULTI=0"
+echo %PLATFORM%| findstr /c:"," >nul && set "MULTI=1"
+if "%MULTI%"=="1" if "%PUSH%"=="0" ( echo [error] 多架构必须推送，不支持 --no-push & exit /b 1 )
+
+REM ---- 重复发布保护：0=存在 / 非0 但输出含 no such manifest/not found=不存在 / 其余=状态不确定，阻断 ----
+if "%PUSH%"=="1" if "%DRY_RUN%"=="0" (
+  set "MI_OUT="
+  for /f "delims=" %%L in ('docker manifest inspect %IMAGE%:%NEW_VER% 2^>^&1') do set "MI_OUT=%%L"
+  docker manifest inspect %IMAGE%:%NEW_VER% >nul 2>&1
+  if !errorlevel! equ 0 (
+    if "%ALLOW_OVERWRITE%"=="0" ( echo [error] 版本 %NEW_VER% 已存在，覆盖请加 --allow-overwrite & exit /b 1 )
+    echo [warn] 版本 %NEW_VER% 已存在，按 --allow-overwrite 覆盖
+  ) else (
+    echo !MI_OUT! | findstr /i "no such manifest manifest unknown not found name unknown" >nul
+    if !errorlevel! neq 0 ( echo [error] Registry 查询失败或鉴权异常，状态不确定，已阻断发布 & exit /b 1 )
+  )
+)
+
+set "BARG=--build-arg APP_VERSION=%NEW_VER% --build-arg BASE_IMAGE=%BASE_IMAGE% --build-arg APT_MIRROR=%APT_MIRROR% --build-arg NPM_REGISTRY=%NPM_REGISTRY%"
+if "%MULTI%"=="1" (
+  set "BUILD_CMD=docker buildx build --platform %PLATFORM% %BARG% -f %DOCKERFILE% -t %IMAGE%:%NEW_VER% -t %IMAGE%:latest --push ."
+  if "%DRY_RUN%"=="1" ( echo [dry-run] !BUILD_CMD! ) else ( call !BUILD_CMD! || exit /b 1 )
+) else (
+  set "BUILD_CMD=docker build --platform %PLATFORM% %BARG% -f %DOCKERFILE% -t %IMAGE%:%NEW_VER% -t %IMAGE%:latest ."
+  if "%DRY_RUN%"=="1" ( echo [dry-run] !BUILD_CMD! ) else ( call !BUILD_CMD! || exit /b 1 )
+  if "%PUSH%"=="1" (
+    if "%DRY_RUN%"=="1" (
+      echo [dry-run] docker push %IMAGE%:%NEW_VER%
+      echo [dry-run] docker push %IMAGE%:latest
+    ) else (
+      call docker push %IMAGE%:%NEW_VER% || ( echo [error] 推送 %IMAGE%:%NEW_VER% 失败（请确认 docker login；.env 未回写） & exit /b 1 )
+      call docker push %IMAGE%:latest   || ( echo [error] 推送 %IMAGE%:latest 失败（.env 未回写） & exit /b 1 )
     )
+  )
 )
 
-set "USER_NAME=%~2"
-if "%USER_NAME%"=="" set "USER_NAME=%DOCKERHUB_USER%"
-if "%USER_NAME%"=="" set "USER_NAME=%FILE_USER%"
-if "%USER_NAME%"=="" set "USER_NAME=%DEFAULT_USER%"
+if "%PUSH%"=="1" if "%DRY_RUN%"=="0" (
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='%ENV_FILE%'; $v='%NEW_VER%'; try { $c=(Get-Content -Raw -Encoding UTF8 $p) -replace '(?m)^VERSION=.*', ('VERSION=' + $v); [IO.File]::WriteAllText((Resolve-Path $p), $c, (New-Object Text.UTF8Encoding $false)); exit 0 } catch { Write-Error $_; exit 1 }"
+  if errorlevel 1 ( echo [error] .env 回写失败，版本号未更新 & exit /b 1 )
+  echo [build] .env 已回写 VERSION=%NEW_VER%
+) else ( echo [warn] 未推送或 dry-run：.env 保持 VERSION=%VERSION% 不变 )
 
-set "TAG=%~1"
-if "%TAG%"=="" set "TAG=%IMAGE_TAG%"
-if "%TAG%"=="" set "TAG=%FILE_TAG%"
-if "%TAG%"=="" set "TAG=%DEFAULT_TAG%"
-
-set "IMAGE=%USER_NAME%/%IMAGE_NAME%"
-
-where docker >nul 2>nul
-if errorlevel 1 (
-    echo 错误: 未找到 docker，请先安装 Docker Desktop
-    pause
-    exit /b 1
-)
-
-echo ==^> 构建镜像: %IMAGE%:%TAG% 与 %IMAGE%:latest
-
-rem 构建镜像源（中国大陆速度优先，默认清华 TUNA + npmmirror；可用同名环境变量覆盖）
-if "%APT_MIRROR%"=="" set "APT_MIRROR=mirrors.tuna.tsinghua.edu.cn"
-if "%NPM_REGISTRY%"=="" set "NPM_REGISTRY=https://registry.npmmirror.com"
-if "%BASE_IMAGE%"=="" set "BASE_IMAGE=node:20-bookworm-slim"
-echo     基础镜像: %BASE_IMAGE% ^| apt 源: %APT_MIRROR% ^| npm 源: %NPM_REGISTRY%
-
-docker build --build-arg APP_VERSION=%TAG% --build-arg BASE_IMAGE=%BASE_IMAGE% --build-arg APT_MIRROR=%APT_MIRROR% --build-arg NPM_REGISTRY=%NPM_REGISTRY% -t %IMAGE%:%TAG% -t %IMAGE%:latest .
-if errorlevel 1 (
-    echo 构建失败
-    pause
-    exit /b 1
-)
-
-echo ==^> 登录 Docker Hub（如已登录会自动跳过凭据输入）
-docker login
-if errorlevel 1 (
-    echo 登录失败
-    pause
-    exit /b 1
-)
-
-echo ==^> 推送 %IMAGE%:%TAG%
-docker push %IMAGE%:%TAG%
-if errorlevel 1 (
-    echo 推送失败
-    pause
-    exit /b 1
-)
-
-if /i not "%TAG%"=="latest" (
-    echo ==^> 推送 %IMAGE%:latest
-    docker push %IMAGE%:latest
-)
-
-> ".env" echo DOCKERHUB_USER=%USER_NAME%
->> ".env" echo IMAGE_TAG=%TAG%
-echo ==^> 已写入 .env: DOCKERHUB_USER=%USER_NAME%, IMAGE_TAG=%TAG%
-
-echo.
-echo 完成！部署: docker compose pull ^&^& docker compose up -d
-echo API Key: docker logs hanime1-download-server  ^(或 ./data/api-key.txt^)
-pause
+echo [build] 完成：%IMAGE%:%NEW_VER% 与 %IMAGE%:latest
+endlocal

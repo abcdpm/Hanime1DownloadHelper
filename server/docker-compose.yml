@@ -1,6 +1,7 @@
 services:
   hanime1-server:
-    image: ${DOCKERHUB_USER:-llllalex}/hanime1-download-server:${IMAGE_TAG:-latest}
+    # 版本锁定：复制 .env.example 为 .env（VERSION 有值）；未设置时回退 latest
+    image: ${DOCKER_USER:-llllalex}/${IMAGE_NAME:-hanime1-download-server}:${VERSION:-latest}
     container_name: hanime1-download-server
     restart: unless-stopped
     ports:

@@ -15,6 +15,8 @@ class QueueManager {
         this.downloader = opts.downloader;
         this.processor = opts.processor;
         this.resolver = opts.resolver || null;
+        this.resolveBlockedUntil = 0;
+        this.resolveCooldownMs = opts.resolveCooldownMs || 10 * 60 * 1000;   // 被 403 拦后 10 分钟内不再重试服务端解析
         this.pending = [];
         this.running = 0;
         this.stopped = true;
@@ -57,16 +59,36 @@ class QueueManager {
     }
 
     /**
-     * 重新解析过期直链并写回任务（缓存的旧直链 / 403·404·410 失败后调用）
-     * @returns {Promise<boolean>} 是否成功换到新直链
+     * 重新解析过期直链并写回任务（旧直链 / 403·404·410 失败后调用）
+     * @returns {Promise<{ok:boolean, blocked:boolean, message:string}>}
+     *   blocked=true：站点 403/人机验证拦截了 NAS 直连 → 需浏览器侧刷新（油猴 POST /api/tasks/:id/renew）
      */
     async refreshTaskUrl(task) {
-        if (!this.resolver || !task || !task.videoId) return false;
-        const fresh = await this.resolver.resolve(task.videoId, { preferQuality: task.quality || 0 }).catch((err) => {
-            this.logger.warn('重新解析直链失败（' + (task.title || task.videoId) + '）: ' + err.message);
-            return null;
-        });
-        if (!fresh || !fresh.url) return false;
+        if (!this.resolver || !task || !task.videoId) return { ok: false, blocked: false, message: '' };
+        if (Date.now() < this.resolveBlockedUntil) {
+            return { ok: false, blocked: true, message: '站点拦截冷却中（403/人机验证），等待浏览器自动刷新直链' };
+        }
+
+        let fresh = null;
+        let error = null;
+        try {
+            fresh = await this.resolver.resolve(task.videoId, { preferQuality: task.quality || 0 });
+        } catch (err) {
+            error = err;
+        }
+
+        if (!fresh || !fresh.url) {
+            const blocked = !!(error && error.blocked);
+            if (blocked) this.resolveBlockedUntil = Date.now() + this.resolveCooldownMs;
+            this.store.update(task.id, {
+                needsBrowserResolve: blocked,
+                resolveBlockedAt: blocked ? nowIso() : '',
+                resolveError: blocked ? String((error && error.message) || '').slice(0, 500) : '',
+            });
+            this.logger.warn('重新解析直链失败（' + (task.title || task.videoId) + '）: ' + (error && error.message) +
+                (blocked ? '（已标记需浏览器刷新，冷却 ' + Math.round(this.resolveCooldownMs / 60000) + ' 分钟）' : ''));
+            return { ok: false, blocked, message: error ? error.message : '解析不到直链' };
+        }
 
         task.url = fresh.url;
         task.referer = fresh.referer || task.referer || '';
@@ -76,10 +98,13 @@ class QueueManager {
             referer: task.referer || '',
             resolvedAt: nowIso(),
             resolvedFrom: fresh.source || 'resolver',
+            needsBrowserResolve: false,
+            resolveBlockedAt: '',
+            resolveError: '',
         });
         this.logger.info('已重新解析直链（' + (fresh.quality || '?') + 'p，来源 ' + (fresh.source || 'resolver') + '）: ' +
             (task.title || task.videoId));
-        return true;
+        return { ok: true, blocked: false, message: '' };
     }
 
     /** 本次尝试前是否需要换新直链：链接已过期，或上次因 403/404/410 被拒 */
@@ -109,8 +134,14 @@ class QueueManager {
 
             // 旧任务保存的是当时带 secure 签名的直链（约 24h 过期）：过期或上次 403/404/410 就换新链
             if (this.needsFreshUrl(task, lastError)) {
-                await this.refreshTaskUrl(task);
+                const refreshed = await this.refreshTaskUrl(task);
                 if (task.cancelled) break;
+                if (!refreshed.ok && refreshed.blocked) {
+                    // 站点拦截 NAS 直连（403/人机验证）：不再用注定 410 的旧直链白试，交给浏览器侧自动刷新
+                    lastError = new Error('直链已过期（NAS 重新解析被站点 403 拦截，请打开 hanime1.me 页面由油猴自动刷新）');
+                    this.store.update(task.id, { needsBrowserResolve: true });
+                    break;
+                }
             }
 
             try {
@@ -155,6 +186,9 @@ class QueueManager {
                     note: result.note || '',
                     finishedAt: nowIso(),
                     error: '',
+                    needsBrowserResolve: false,
+                    resolveBlockedAt: '',
+                    resolveError: '',
                 });
                 this.logger.info('完成: ' + (task.title || task.videoId) + ' → ' + result.fileName +
                     (result.note ? '（' + result.note + '）' : ''));

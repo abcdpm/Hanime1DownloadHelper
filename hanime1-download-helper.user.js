@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      5.4.0
+// @version      5.4.1
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -1450,7 +1450,9 @@
         var pending = [];
         list.forEach(function (item) {
             if (!item || !item.id || !item.videoId) return;
-            if (!/HTTP (403|404|410)\b/i.test(String(item.error || ''))) return;
+            // 优先级：服务端标记「NAS 被 403 拦截，需浏览器刷新」；兼容旧服务端按 HTTP 403/404/410 判断
+            var flagged = item.needsBrowserResolve === true;
+            if (!flagged && !/HTTP (403|404|410)\b/i.test(String(item.error || ''))) return;
             if ((healCounts[item.id] || 0) >= 2) return;
             var key = item.id + '|' + (item.updatedAt || '');
             if (healAttempted[key]) return;

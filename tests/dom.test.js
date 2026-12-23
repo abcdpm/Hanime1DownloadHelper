@@ -1593,6 +1593,44 @@ async function run() {
         page.window.close();
     });
 
+    await test('服务端标记 needsBrowserResolve 时即使非 410 文案也自动回填 renew', async () => {
+        const renewals = [];
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            pushSettings: true,
+            pushImpl: (config) => {
+                if (/\/api\/sync$/.test(config.url)) {
+                    setTimeout(() => config.onload({
+                        status: 200,
+                        responseText: JSON.stringify({
+                            ok: true,
+                            downloaded: [],
+                            failed: [{
+                                id: 'task403',
+                                videoId: '100102',
+                                title: '被拦任务',
+                                error: '直链已过期（NAS 重新解析被站点 403 拦截，请打开 hanime1.me 页面由油猴自动刷新）',
+                                needsBrowserResolve: true,
+                                resolveError: '403',
+                                updatedAt: 't2',
+                            }],
+                        }),
+                    }), 0);
+                    return;
+                }
+                if (/\/api\/tasks\/task403\/renew$/.test(config.url)) {
+                    renewals.push(JSON.parse(config.data || '{}'));
+                    setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true}' }), 0);
+                    return;
+                }
+                setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true}' }), 0);
+            },
+        });
+
+        await waitFor(() => renewals.length > 0, 'needsBrowserResolve 应触发 renew');
+        assert.ok(/100102-1080p\.mp4/.test(renewals[0].url), '应回填浏览器解析的新直链：' + renewals[0].url);
+        page.window.close();
+    });
+
     console.log('\n===== ' + passed + ' passed, ' + failures.length + ' failed =====');
     if (failures.length) {
         failures.forEach((f) => console.error('FAIL: ' + f));
