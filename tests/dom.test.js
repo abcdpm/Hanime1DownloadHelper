@@ -1532,6 +1532,67 @@ async function run() {
         page.window.close();
     });
 
+    /* ---------------------------------------------------------------- */
+    console.log('\n[14] 过期直链（HTTP 410）自动修复');
+
+    await test('同步到 410 失败任务时自动解析新直链并回填 /api/tasks/:id/renew', async () => {
+        const renewals = [];
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            pushSettings: true,
+            pushImpl: (config) => {
+                if (/\/api\/sync$/.test(config.url)) {
+                    setTimeout(() => config.onload({
+                        status: 200,
+                        responseText: JSON.stringify({
+                            ok: true,
+                            downloaded: [],
+                            failed: [{ id: 'task410', videoId: '100101', title: '过期任务', error: 'HTTP 410', updatedAt: 't1' }],
+                        }),
+                    }), 0);
+                    return;
+                }
+                if (/\/api\/tasks\/task410\/renew$/.test(config.url)) {
+                    renewals.push(JSON.parse(config.data || '{}'));
+                    setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true}' }), 0);
+                    return;
+                }
+                setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true}' }), 0);
+            },
+        });
+
+        await waitFor(() => renewals.length > 0, '应回填新直链到 /renew');
+        const body = renewals[0];
+        assert.ok(/100101-1080p\.mp4/.test(body.url), '应使用重新解析出的最高画质直链：' + body.url);
+        assert.strictEqual(body.quality, 1080);
+        assert.ok(/\[1080p\]\.mp4$/.test(body.fileName), '文件名应带画质：' + body.fileName);
+        page.window.close();
+    });
+
+    await test('非 410 类失败任务不触发自动修复', async () => {
+        const calls = [];
+        const page = createPage('search-latest-release.html', SEARCH_URL, {
+            pushSettings: true,
+            pushImpl: (config) => {
+                calls.push({ method: config.method, url: config.url });
+                if (/\/api\/sync$/.test(config.url)) {
+                    setTimeout(() => config.onload({
+                        status: 200,
+                        responseText: JSON.stringify({
+                            ok: true,
+                            downloaded: [],
+                            failed: [{ id: 'task2', videoId: '100102', title: '超时', error: '连接超时', updatedAt: 't1' }],
+                        }),
+                    }), 0);
+                    return;
+                }
+                setTimeout(() => config.onload({ status: 200, responseText: '{"ok":true}' }), 0);
+            },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 2200));
+        assert.strictEqual(calls.some((c) => /\/renew$/.test(c.url)), false, '非 410 失败不应触发 renew');
+        page.window.close();
+    });
+
     console.log('\n===== ' + passed + ' passed, ' + failures.length + ' failed =====');
     if (failures.length) {
         failures.forEach((f) => console.error('FAIL: ' + f));

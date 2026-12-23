@@ -198,6 +198,20 @@ function init() {
         state.filter = event.target.value;
         refresh();
     };
+    $('retryFailed').onclick = async () => {
+        const btn = $('retryFailed');
+        btn.disabled = true;
+        try {
+            const res = await api('/api/tasks/retry-failed', { method: 'POST' });
+            alert('已重试失败任务 ' + res.queued + ' 个（重新解析直链 ' + res.refreshed + ' 个）' +
+                (res.total > res.processed ? '；本次处理 ' + res.processed + ' / 共 ' + res.total + ' 个' : ''));
+            await refresh();
+        } catch (err) {
+            alert(err.message);
+        } finally {
+            btn.disabled = false;
+        }
+    };
     $('toggleDone').onclick = () => {
         state.hideDone = !state.hideDone;
         localStorage.setItem(HIDE_DONE_KEY, state.hideDone ? '1' : '0');

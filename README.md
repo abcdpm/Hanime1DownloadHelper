@@ -192,6 +192,9 @@ BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.s
 | `HF_PROCESS` | `true` | ffmpeg 处理开关 |
 | `HF_TRIM_START_SEC` / `HF_TRIM_END_SEC` | `0` | 片头/片尾广告裁剪秒数 |
 | `HF_RETRY` | `2` | 失败重试次数 |
+| `HF_RESOLVER` | `true` | 重试时自动重新解析过期直链（抓取站点页面） |
+| `HF_RESOLVE_BASE` | `https://hanime1.me` | 重新解析所用站点地址（测试/镜像可改） |
+| `HF_RESOLVE_COOKIE` | 空 | 可选浏览器 Cookie（命中 Cloudflare 人机验证/登录墙时用；不会出现在 Web 配置里） |
 | `HF_API_KEY` | 空 | 留空则首次启动自动生成 |
 
 **十分钟以上的视频不会被误杀**：总超时 = `max(10 分钟, 体积MB × 1.5s)`，封顶 6 小时；
@@ -214,8 +217,10 @@ BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.s
 | POST | `/api/tasks` | 新建任务（单条或数组，最多 100） |
 | GET | `/api/tasks` | 列表 + 统计；支持 `?status=`、`?exclude=done`（隐藏已完成）、`?limit=`（默认 200，最大 2000），返回 `hidden`（被排除条数） |
 | DELETE | `/api/tasks/:id` | 取消（`?remove=1` 同时删除记录） |
-| POST | `/api/tasks/:id/retry` | 重试 |
-| GET | `/api/sync` | 同步：已完成任务 + 浏览器本地记录 + 下载中（油猴脚本回填用） |
+| POST | `/api/tasks/:id/retry` | 重试；带 `videoId` 时先自动重新解析过期直链再入队，返回 `{ok, refreshed, task}` |
+| POST | `/api/tasks/retry-failed` | 批量重试失败任务（每次最多 50 个，逐个自动重新解析直链；返回 `{total, processed, queued, refreshed, skipped}`） |
+| POST | `/api/tasks/:id/renew` | 浏览器回填新直链（`{url, quality, fileName, referer}`）并重新入队，油猴自动修复 410 用 |
+| GET | `/api/sync` | 同步：已完成任务 + 浏览器本地记录 + 下载中 + **失败任务 `failed`**（油猴据此自动修复 410） |
 | PUT | `/api/state` | 合并浏览器上传的本地下载记录（双向同步） |
 | GET / PUT | `/api/config` | 读写运行配置 |
 
@@ -239,6 +244,8 @@ BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.s
 - 任务列表右上角有 **「隐藏已完成」** 按钮：一键隐藏所有 `完成` 状态的任务（走服务端 `?exclude=done`，
   不受默认 200 条截断影响），按钮会显示 `已隐藏 N 个`；开关状态记在 `localStorage`（`hanime1-nas:hideDone`），刷新保持。
 - 顶部统计行始终是全量数据（`任务共 266 · 完成 257 · 失败 9 · 并发 2`）。
+- 任务列表右上角另有 **「重试失败任务」** 按钮：一键重试所有 `失败` 任务，过期直链（403/404/410）会自动重新解析成新签名直链再下载。
+- 浏览器标签页图标（favicon）：`public/favicon.svg`（矢量，优先）+ `favicon.ico` / `favicon-32.png` / `apple-touch-icon.png`（兼容回退），蓝底白色下载箭头 + NAS 托盘 + 在线绿点。
 
 ### 油猴脚本设置
 
@@ -267,7 +274,28 @@ BASE_IMAGE=docker.m.daocloud.io/library/node:20-bookworm-slim ./build-and-push.s
   任一标签页写入记录后，其余标签页靠 `storage` 事件即时刷新（不会互相覆盖）
 - 合并策略：`mergeSyncedHistory` **只补缺失条目**，已存在的本地记录（文件名/时间更可信）保持不动；
   条目带 `source`（`nas` / `local` / `browser`）便于区分来源
+- **过期直链自动修复**：同步拿到的 `failed` 里如果是 `HTTP 403/404/410` 且带 `videoId`，油猴会在**浏览器内**
+  重新解析该视频的直链（带站点 Cookie，最可靠）→ `POST /api/tasks/:id/renew` 回填并重新入队（每个任务最多 2 次/会话，每轮最多 3 个）
 - 关闭设置里的「自动同步记录」即可停止所有同步请求
+
+### 过期直链（HTTP 410）与历史失败任务重试
+
+**为什么失败**：推送时解析出的直链带 `secure` 签名（约 24 小时过期）。旧任务里存的就是当时的 URL，
+再点「重试」拿同一个 URL 下载只会得到 `HTTP 410 Gone`（403/404 同理）。
+
+**三种处理方式（升级后）**：
+
+| 方式 | 操作 | 说明 |
+|---|---|---|
+| 单条重试 | 管理页任务行「重试」/ `POST /api/tasks/:id/retry` | 服务端按 `videoId` 重新抓取 `/download?v=`（回退 `/watch?v=`）解析出新直链 → 原文件名/标题任务直接重跑；响应里 `refreshed` 表示是否换到新链 |
+| 批量重试 | 管理页「重试失败任务」/ `POST /api/tasks/retry-failed` | 所有 `error` 任务逐个重新解析并入队（含过期和非过期失败） |
+| 浏览器自动修复 | 打开任意 hanime1 页面（并满足「自动同步记录」条件） | `/api/sync.failed` 里的 410 任务被油猴在浏览器内重新解析 → `POST /api/tasks/:id/renew` 回填新直链重新下载，无需手动操作 |
+
+- 服务端解析逻辑与油猴解析一致（`data-url` / `<source>`、主版本优先、mp4 优先、`secure` 过期过滤、优先同画质）；
+- 服务端抓站被 Cloudflare 拦截时，可设 `HF_RESOLVE_COOKIE` 传浏览器 Cookie，或直接用「浏览器自动修复」；
+- 队列内部重试也会判断：链接已过期或上次失败为 `HTTP 403/404/410` → 下一次 attempt 前自动重新解析；
+- 旧任务没有 `videoId` 时无法自动解析（会按原 URL 重试，仍 410）——这种重新在播放页/列表页推送一次即可生成新任务；
+- 新任务的文件名仍按原规则生成（标题/画质），`resolveSource`/`resolvedAt` 记录在任务里便于排查。
 
 ## 测试
 
@@ -287,8 +315,8 @@ npm run test:server
 | 测试文件 | 用例 | 覆盖范围 |
 |---|---|---|
 | `tests/parser.test.js` | 72 | 直链解析、最高画质选择、版本变体、过期判断、样本时效性守护、标题清洗与「按配置取标题/回退」、**从详情页 HTML 解析标题（含实体解码/作者）**、**作者前缀补全**、**分辨率去重**、**推送 payload/地址规范化**、设置范围校正（含标题来源白名单/推送配置/**缓存时长·请求间隔·记录上限**）、下载记录去重/淘汰、**勾选状态 LWW 合并（同刻取消优先/脏数据丢弃/不设过期与上限）**、进度百分比、元数据、边界用例 |
-| `tests/dom.test.js` | 74 | 三个页面的按钮注入与位置、静默下载（`saveAs=false`）、文件名与**三种标题来源切换/补作者/分辨率去重/旧设置迁移/列表页用详情页标题与回退**、进度回写、失败与取消、过期重解析、队列/并发/出队、**封面控件布局与勾选/不跳转（含 22px 尺寸断言）**、勾选批量下载、已下载变灰、**勾选记忆（写入/墓碑/刷新恢复/多标签页合并与 storage 同步/已下载不恢复/下载完成自动取消/全选持久化）**、通知栏与重试、**右下角「本地下载 / 推送到下载服务 / 设置」（播放页/下载页只有设置）+ 全量设置项保存/回显/恢复默认**、**多标签页锁与跨页同步**、**推送下载服务（隐藏/单条/批量/失败/设置）+ 双向同步（服务端记录回填变灰/多标签页选主/本地记录回传）**、懒加载、幂等、无 `GM_download` 兜底 |
-| `server/test/run-tests.js` | 28 | 配置与**超时策略**、工具函数、API Key、任务存储/恢复/淘汰/**exclude 排除状态（先过滤再截断）**、ffmpeg 参数（清元数据/裁剪）、`touchNow`、队列（成功/重试/失败/取消/并发）、**HTTP API 端到端**（推送→下载→落盘→文件时间重置、鉴权、去重、**exclude 隐藏已完成 + hidden 计数 + 管理页按钮**、配置读写、删除） |
+| `tests/dom.test.js` | 76 | 三个页面的按钮注入与位置、静默下载（`saveAs=false`）、文件名与**三种标题来源切换/补作者/分辨率去重/旧设置迁移/列表页用详情页标题与回退**、进度回写、失败与取消、过期重解析、队列/并发/出队、**封面控件布局与勾选/不跳转（含 22px 尺寸断言）**、勾选批量下载、已下载变灰、**勾选记忆（写入/墓碑/刷新恢复/多标签页合并与 storage 同步/已下载不恢复/下载完成自动取消/全选持久化）**、通知栏与重试、**右下角「本地下载 / 推送到下载服务 / 设置」（播放页/下载页只有设置）+ 全量设置项保存/回显/恢复默认**、**多标签页锁与跨页同步**、**推送下载服务（隐藏/单条/批量/失败/设置）+ 双向同步（服务端记录回填变灰/多标签页选主/本地记录回传）+ 过期直链 410 自动修复（自动解析→renew 回填 / 非 410 不触发）**、懒加载、幂等、无 `GM_download` 兜底 |
+| `server/test/run-tests.js` | 31 | 配置与**超时策略**、工具函数、API Key、任务存储/恢复/淘汰/**exclude 排除状态（先过滤再截断）**、ffmpeg 参数（清元数据/裁剪）、`touchNow`、**直链重新解析（候选/画质/过期/m3u8 偏好/下载页回退播放页/人机验证报错/可关闭）**、队列（成功/重试/失败/取消/并发）、**HTTP API 端到端**（推送→下载→落盘→文件时间重置、鉴权、去重、**exclude 隐藏已完成 + hidden 计数 + 管理页按钮**、**过期直链 410 端到端（retry 自动换链 / retry-failed 批量 / renew 回填 / sync.failed / 鉴权）**、**favicon.svg + favicon.ico + index 图标声明**、配置读写、删除） |
 
 测试基于 `tests/fixtures/` 下**脱敏后的固定样本**（**不依赖** `Sample/` 目录）：
 `watch-100001/100002`、`download-100001/100002`、`search-latest-release/upload`、`home`。

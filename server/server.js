@@ -16,6 +16,7 @@ const { Downloader } = require('./src/downloader');
 const { Processor } = require('./src/processor');
 const { QueueManager } = require('./src/queue');
 const { LocalStateStore } = require('./src/state');
+const { Resolver } = require('./src/resolver');
 const { createHandler } = require('./src/api');
 
 const VERSION = require('./package.json').version;
@@ -56,7 +57,8 @@ function bootstrap(overrides) {
 
     const downloader = new Downloader(config, logger);
     const processor = new Processor(config, logger);
-    const queue = new QueueManager({ store, config, logger, downloader, processor });
+    const resolver = new Resolver(config, logger);
+    const queue = new QueueManager({ store, config, logger, downloader, processor, resolver });
     queue.start();
 
     const state = new LocalStateStore({ dataDir: config.get('dataDir'), logger });
@@ -96,7 +98,7 @@ function bootstrap(overrides) {
     process.on('SIGINT', () => shutdown('SIGINT'));
     process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-    return { server, config, store, queue, logger, keys, downloader, processor, state };
+    return { server, config, store, queue, logger, keys, downloader, processor, state, resolver };
 }
 
 if (require.main === module) bootstrap();

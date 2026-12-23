@@ -15,6 +15,7 @@ const { Logger } = require(path.join(SRC, 'logger'));
 const { KeyStore, safeEqual } = require(path.join(SRC, 'keys'));
 const { TaskStore } = require(path.join(SRC, 'store'));
 const { Processor, uniquePath } = require(path.join(SRC, 'processor'));
+const { Resolver, parseCandidatesFromHtml, pickBest, isUrlFresh, toCandidate } = require(path.join(SRC, 'resolver'));
 const { QueueManager } = require(path.join(SRC, 'queue'));
 const { LocalStateStore } = require(path.join(SRC, 'state'));
 const util = require(path.join(SRC, 'util'));
@@ -282,6 +283,87 @@ async function run() {
 
 
     /* ---------------------------------------------------------------- */
+    console.log('\n[5.5] 直链重新解析（过期 410 的旧任务重试用）');
+
+    await test('resolver 解析：候选解析 / 画质选择 / 过期与 m3u8 偏好', () => {
+        const html =
+            '<a data-url="https://cdn.example.invalid/1-720p.mp4?secure=a==,4102444800">720</a>' +
+            '<a data-url="https://cdn.example.invalid/1-1080p.mp4?secure=b==,4102444800">1080</a>' +
+            '<a data-url="https://cdn.example.invalid/1-v1-2160p.mp4?secure=c==,4102444800">v1</a>' +
+            '<a data-url="https://cdn.example.invalid/1-2160p.m3u8?secure=d==,4102444800">m3u8</a>' +
+            '<a data-url="https://cdn.example.invalid/1-2160p.mp4?secure=e==,1000000000">expired</a>' +
+            '<video><source src="https://cdn.example.invalid/1-480p.mp4?secure=f==,4102444800" size="480"></video>';
+
+        const list = parseCandidatesFromHtml(html);
+        assert.ok(list.length >= 6, '应解析出全部候选：' + list.length);
+
+        const fresh = list.filter((c) => isUrlFresh(c));
+        assert.strictEqual(fresh.some((c) => /secure=e==/.test(c.url)), false, '过期候选应被过滤');
+        assert.ok(list.some((c) => /secure=e==/.test(c.url)), '解析阶段应保留过期候选（供上层过滤）');
+
+        const best = pickBest(fresh, {});
+        assert.ok(/-1080p\.mp4/.test(best.url), '应选主版本最高画质 mp4（排除变体/m3u8）：' + best.url);
+        assert.strictEqual(best.quality, 1080);
+
+        assert.strictEqual(pickBest(fresh, { preferQuality: 720 }).quality, 720, 'preferQuality 应优先同画质');
+        assert.strictEqual(pickBest(fresh, { maxQuality: 720 }).quality, 720, 'maxQuality 应封顶');
+
+        assert.strictEqual(isUrlFresh('https://x/1-1080p.mp4?secure=a==,1000000000'), false, '过期签名应判为不新鲜');
+        assert.strictEqual(isUrlFresh('https://x/1-1080p.mp4'), true, '无 secure 时间戳按有效处理');
+
+        const c = toCandidate('https://x/1-v2-2160p.mp4?secure=abc==%2C4102444800');
+        assert.strictEqual(c.variant, 'v2');
+        assert.strictEqual(c.quality, 2160);
+        assert.strictEqual(c.expiresAt, 4102444800000);
+    });
+
+    await test('resolver.resolve：下载页优先、回退播放页、人机验证报错、可关闭', async () => {
+        const site = http.createServer((req, res) => {
+            const u = new URL(req.url, 'http://x');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            if (u.pathname === '/download' && u.searchParams.get('v') === '1') {
+                res.end('<a data-url="https://cdn.example.invalid/1-1080p.mp4?secure=a==,4102444800">1080</a>');
+            } else if (u.pathname === '/download' && u.searchParams.get('v') === '2') {
+                res.end('<html><body><div id="challenge-platform">Just a moment... cf-browser-verification</div></body></html>');
+            } else if (u.pathname === '/download' && u.searchParams.get('v') === '3') {
+                res.end('<html><body>请登录后查看</body></html>');
+            } else if (u.pathname === '/watch' && u.searchParams.get('v') === '3') {
+                res.end('<video><source src="https://cdn.example.invalid/3-720p.mp4?secure=z==,4102444800" size="720"></video>');
+            } else {
+                res.statusCode = 404;
+                res.end('nope');
+            }
+        });
+        await new Promise((r) => site.listen(0, '127.0.0.1', r));
+        const base = 'http://127.0.0.1:' + site.address().port;
+
+        try {
+            const dir = tmpDir('resolver-');
+            const config = new Config(dir);
+            config.data.resolveBase = base;
+            config.data.resolver = true;
+            const resolver = new Resolver(config, quietLogger());
+
+            const fresh = await resolver.resolve('1');
+            assert.strictEqual(fresh.source, 'download-page');
+            assert.strictEqual(fresh.quality, 1080);
+            assert.ok(/-1080p\.mp4/.test(fresh.url));
+            assert.strictEqual(fresh.referer, base + '/');
+
+            const fallback = await resolver.resolve('3');
+            assert.strictEqual(fallback.source, 'watch-page', '下载页无候选时应回退播放页');
+            assert.strictEqual(fallback.quality, 720);
+
+            await assert.rejects(() => resolver.resolve('2'), /人机验证/, 'Cloudflare 验证页应给出明确错误');
+
+            config.data.resolver = false;
+            await assert.rejects(() => resolver.resolve('1'), /未开启/);
+        } finally {
+            await new Promise((r) => site.close(r));
+        }
+    });
+
+    /* ---------------------------------------------------------------- */
     console.log('\n[6] 队列：成功 / 重试 / 失败 / 取消 / 并发');
 
     function fakeQueue(options) {
@@ -470,6 +552,18 @@ async function run() {
             const appText = await appJs.text();
             assert.ok(/管理页脚本/.test(appText), '前端脚本应可访问');
             assert.ok(/exclude/.test(appText) && /toggleDone/.test(appText), '前端应带「隐藏已完成」逻辑');
+            assert.ok(/retryFailed/.test(appText) && /retry-failed/.test(appText), '前端应带「重试失败任务」逻辑');
+
+            // ---- favicon 标签页图标 ----
+            assert.ok(/rel="icon"/.test(pageHtml), 'index.html 应声明 favicon');
+            const faviconSvg = await fetch(base + '/favicon.svg');
+            assert.strictEqual(faviconSvg.status, 200);
+            assert.ok(/image\/svg\+xml/.test(faviconSvg.headers.get('content-type') || ''), 'favicon.svg 应为 svg');
+            assert.ok(/<svg/.test(await faviconSvg.text()), 'favicon.svg 内容不对');
+            const faviconIco = await fetch(base + '/favicon.ico');
+            assert.strictEqual(faviconIco.status, 200);
+            assert.ok(/image\/(x-icon|vnd\.microsoft\.icon)/.test(faviconIco.headers.get('content-type') || ''));
+            assert.ok((await faviconIco.arrayBuffer()).byteLength > 0, 'favicon.ico 不应为空');
 
             const health = await fetch(base + '/api/health').then((r) => r.json());
             assert.strictEqual(health.ok, true);
@@ -588,6 +682,158 @@ async function run() {
             [
                 'HF_DATA_DIR', 'HF_DOWNLOAD_DIR', 'HF_API_KEY', 'HF_PORT',
                 'HF_PROCESS', 'HF_CONCURRENCY', 'HF_RETRY',
+            ].forEach((key) => { delete process.env[key]; });
+        }
+    });
+
+    await test('过期直链 410：retry / renew / retry-failed 自动重新解析并下载成功（端到端）', async () => {
+        const dataDir = tmpDir('retry-data-');
+        const dlDir = tmpDir('retry-dl-');
+        const video = Buffer.alloc(64 * 1024, 5);
+
+        // 假「下载 CDN」：/gone.mp4 模拟已过期（410），其它路径可下载
+        const cdn = http.createServer((req, res) => {
+            if (/\/gone\.mp4/.test(req.url)) {
+                res.writeHead(410, { 'Content-Type': 'text/plain' });
+                res.end('Gone');
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': video.length });
+            res.end(video);
+        });
+        await new Promise((r) => cdn.listen(0, '127.0.0.1', r));
+        const cdnBase = 'http://127.0.0.1:' + cdn.address().port;
+
+        // 假 hanime1 站点（供 resolver 抓取）
+        const site = http.createServer((req, res) => {
+            const u = new URL(req.url, 'http://x');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            const vid = u.searchParams.get('v');
+            if (u.pathname === '/download' && vid === '777001') {
+                res.end('<a data-url="' + cdnBase + '/777001-2160p.mp4?secure=e==,1000000000">过期</a>' +
+                    '<a data-url="' + cdnBase + '/777001-1080p.mp4?secure=a==,4102444800">1080</a>');
+            } else if (u.pathname === '/download' && vid === '777002') {
+                res.end('<a data-url="' + cdnBase + '/777002-720p.mp4?secure=b==,4102444800">720</a>');
+            } else {
+                res.statusCode = 404;
+                res.end('nope');
+            }
+        });
+        await new Promise((r) => site.listen(0, '127.0.0.1', r));
+        const siteBase = 'http://127.0.0.1:' + site.address().port;
+
+        process.env.HF_DATA_DIR = dataDir;
+        process.env.HF_DOWNLOAD_DIR = dlDir;
+        process.env.HF_API_KEY = 'retry-key';
+        process.env.HF_PORT = '0';
+        process.env.HF_PROCESS = 'false';
+        process.env.HF_CONCURRENCY = '1';
+        process.env.HF_RETRY = '0';
+        process.env.HF_RESOLVER = 'true';
+        process.env.HF_RESOLVE_BASE = siteBase;
+
+        const { bootstrap } = require('../server');
+        const svc = bootstrap();
+        if (!svc.server.listening) await new Promise((r) => svc.server.once('listening', r));
+        const base = 'http://127.0.0.1:' + svc.server.address().port;
+        const auth = { 'X-API-Key': 'retry-key', 'Content-Type': 'application/json' };
+
+        try {
+            // 1) 模拟历史任务：直链已过期 → 下载 410 → error
+            const created = await fetch(base + '/api/tasks', {
+                method: 'POST',
+                headers: auth,
+                body: JSON.stringify({
+                    videoId: '777001', title: '过期任务', quality: 1080,
+                    url: cdnBase + '/gone.mp4', fileName: '过期任务 [1080p].mp4',
+                }),
+            }).then((r) => r.json());
+            const taskId = created.created[0];
+            let task = await waitTask(base, taskId, auth);
+            assert.strictEqual(task.status, 'error');
+            assert.ok(/HTTP 410/.test(task.error), '应因 410 失败：' + task.error);
+
+            // 2) /api/sync 带上失败任务（油猴据此自动修复）
+            const sync = await fetch(base + '/api/sync', { headers: auth }).then((r) => r.json());
+            const failedItem = sync.failed.find((f) => f.id === taskId);
+            assert.ok(failedItem, 'sync.failed 应包含失败任务');
+            assert.strictEqual(failedItem.videoId, '777001');
+            assert.ok(/HTTP 410/.test(failedItem.error));
+
+            // 3) 单任务 retry：自动重新解析（跳过过期 2160p，取 1080p）→ 下载成功
+            const retried = await fetch(base + '/api/tasks/' + taskId + '/retry', {
+                method: 'POST', headers: auth,
+            }).then((r) => r.json());
+            assert.strictEqual(retried.ok, true);
+            assert.strictEqual(retried.refreshed, true, '应重新解析到新直链');
+            task = await waitTask(base, taskId, auth);
+            assert.strictEqual(task.status, 'done', '重试后应下载成功：' + task.error);
+            assert.ok(/777001-1080p\.mp4/.test(task.url), '应改用重新解析出的直链：' + task.url);
+            assert.strictEqual(task.resolvedFrom, 'download-page');
+            assert.ok(fs.existsSync(path.join(dlDir, '过期任务 [1080p].mp4')), '文件应落盘');
+
+            // 4) 批量重试：POST /api/tasks/retry-failed
+            const created2 = await fetch(base + '/api/tasks', {
+                method: 'POST',
+                headers: auth,
+                body: JSON.stringify({ videoId: '777002', title: '批量过期', quality: 720, url: cdnBase + '/gone.mp4' }),
+            }).then((r) => r.json());
+            const taskId2 = created2.created[0];
+            assert.strictEqual((await waitTask(base, taskId2, auth)).status, 'error');
+
+            const bulk = await fetch(base + '/api/tasks/retry-failed', { method: 'POST', headers: auth }).then((r) => r.json());
+            assert.strictEqual(bulk.ok, true);
+            assert.strictEqual(bulk.total, 1);
+            assert.strictEqual(bulk.queued, 1);
+            assert.strictEqual(bulk.refreshed, 1);
+            const done2 = await waitTask(base, taskId2, auth);
+            assert.strictEqual(done2.status, 'done', '批量重试应成功：' + done2.error);
+            assert.ok(/777002-720p\.mp4/.test(done2.url));
+
+            // 5) renew：浏览器回填新直链（油猴自动修复链路）
+            const created3 = await fetch(base + '/api/tasks', {
+                method: 'POST',
+                headers: auth,
+                body: JSON.stringify({ videoId: '777003', title: '浏览器回填', quality: 2160, url: cdnBase + '/gone.mp4' }),
+            }).then((r) => r.json());
+            const taskId3 = created3.created[0];
+            assert.strictEqual((await waitTask(base, taskId3, auth)).status, 'error');
+
+            const badRenew = await fetch(base + '/api/tasks/' + taskId3 + '/renew', {
+                method: 'POST', headers: auth, body: JSON.stringify({ url: 'ftp://bad/x.mp4' }),
+            });
+            assert.strictEqual(badRenew.status, 400, '非法直链应 400');
+            assert.strictEqual((await fetch(base + '/api/tasks/notfound/renew', {
+                method: 'POST', headers: auth, body: JSON.stringify({ url: cdnBase + '/x.mp4' }),
+            })).status, 404);
+
+            const renewed = await fetch(base + '/api/tasks/' + taskId3 + '/renew', {
+                method: 'POST',
+                headers: auth,
+                body: JSON.stringify({
+                    url: cdnBase + '/777003-720p.mp4?secure=a==,4102444800',
+                    quality: 720,
+                    fileName: '浏览器回填 [720p].mp4',
+                }),
+            }).then((r) => r.json());
+            assert.strictEqual(renewed.ok, true);
+            const done3 = await waitTask(base, taskId3, auth);
+            assert.strictEqual(done3.status, 'done', 'renew 后应下载成功：' + done3.error);
+            assert.strictEqual(done3.resolvedFrom, 'userscript');
+            assert.strictEqual(done3.fileName, '浏览器回填 [720p].mp4');
+
+            // 列表按钮调用的批量接口：此时已无失败任务
+            const none = await fetch(base + '/api/tasks/retry-failed', { method: 'POST', headers: auth }).then((r) => r.json());
+            assert.strictEqual(none.total, 0);
+            assert.strictEqual(none.queued, 0);
+        } finally {
+            await svc.queue.stop();
+            await new Promise((r) => svc.server.close(r));
+            await new Promise((r) => cdn.close(r));
+            await new Promise((r) => site.close(r));
+            [
+                'HF_DATA_DIR', 'HF_DOWNLOAD_DIR', 'HF_API_KEY', 'HF_PORT',
+                'HF_PROCESS', 'HF_CONCURRENCY', 'HF_RETRY', 'HF_RESOLVER', 'HF_RESOLVE_BASE',
             ].forEach((key) => { delete process.env[key]; });
         }
     });

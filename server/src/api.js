@@ -91,22 +91,31 @@ function createHandler(ctx) {
         }
 
         // 只暴露 public 目录下的白名单静态文件
-        const staticMap = { '/app.js': 'application/javascript; charset=utf-8', '/style.css': 'text/css; charset=utf-8' };
+        const staticMap = {
+            '/app.js': 'application/javascript; charset=utf-8',
+            '/style.css': 'text/css; charset=utf-8',
+            '/favicon.svg': 'image/svg+xml; charset=utf-8',
+            '/favicon.ico': 'image/x-icon',
+            '/favicon-32.png': 'image/png',
+            '/apple-touch-icon.png': 'image/png',
+        };
         if (req.method === 'GET' && staticMap[pathname]) {
+            const isIcon = /^\/(favicon|apple-touch-icon)/.test(pathname);
             try {
                 const buf = fs.readFileSync(path.join(PUBLIC_DIR, path.basename(pathname)));
-                res.writeHead(200, { 'Content-Type': staticMap[pathname], 'Content-Length': buf.length });
+                const headers = { 'Content-Type': staticMap[pathname], 'Content-Length': buf.length };
+                if (isIcon) headers['Cache-Control'] = 'public, max-age=86400';
+                res.writeHead(200, headers);
                 res.end(buf);
             } catch (err) {
-                res.writeHead(404);
-                res.end('Not Found');
+                if (isIcon) {
+                    res.writeHead(204);
+                    res.end();
+                } else {
+                    res.writeHead(404);
+                    res.end('Not Found');
+                }
             }
-            return;
-        }
-
-        if (pathname === '/favicon.ico') {
-            res.writeHead(204);
-            res.end();
             return;
         }
 
@@ -184,6 +193,59 @@ function createHandler(ctx) {
                 return;
             }
 
+            // ---------- 批量重试失败任务（逐条重新解析过期直链） ----------
+            if (req.method === 'POST' && pathname === '/api/tasks/retry-failed') {
+                const total = store.count({ status: 'error' });
+                const batch = store.list({ status: 'error', limit: 50 });
+                let refreshed = 0;
+                let queued = 0;
+                const skipped = [];
+                await Promise.all(batch.map(async (task) => {
+                    if (await queue.refreshTaskUrl(task)) refreshed++;
+                    if (queue.retry(task.id)) queued++;
+                    else skipped.push(task.id);
+                }));
+                sendJson(res, 200, {
+                    ok: true,
+                    total,
+                    processed: batch.length,
+                    queued,
+                    refreshed,
+                    skipped,
+                });
+                return;
+            }
+
+            // ---------- 更新任务直链（油猴在浏览器里重新解析后回填，用于过期 410 修复） ----------
+            const renewMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/renew$/);
+            if (req.method === 'POST' && renewMatch) {
+                const id = decodeURIComponent(renewMatch[1]);
+                const task = store.get(id);
+                if (!task) {
+                    sendJson(res, 404, { error: '任务不存在' });
+                    return;
+                }
+                if (ACTIVE_STATUS.indexOf(task.status) !== -1) {
+                    sendJson(res, 409, { error: '任务进行中，无需更新直链' });
+                    return;
+                }
+                const body = await readJsonBody(req);
+                const freshUrl = String(body.url || '').trim();
+                if (!/^https?:\/\//i.test(freshUrl)) {
+                    sendJson(res, 400, { error: '直链地址不合法' });
+                    return;
+                }
+                const patch = { url: freshUrl, resolvedAt: nowIso(), resolvedFrom: 'userscript' };
+                if (body.quality != null) patch.quality = parseInt(body.quality, 10) || task.quality || 0;
+                if (body.fileName) patch.fileName = ensureMp4(safeFileName(String(body.fileName)));
+                if (body.referer) patch.referer = String(body.referer);
+                store.update(id, patch);
+                const queued = queue.retry(id);
+                logger.info('收到浏览器回填的新直链: ' + (task.title || task.videoId));
+                sendJson(res, 200, { ok: queued, task: store.get(id) });
+                return;
+            }
+
             // ---------- 单任务操作 ----------
             const match = pathname.match(/^\/api\/tasks\/([^/]+)(\/retry)?$/);
             if (match) {
@@ -196,7 +258,10 @@ function createHandler(ctx) {
                     return;
                 }
                 if (isRetry && req.method === 'POST') {
-                    sendJson(res, queue.retry(id) ? 200 : 409, { ok: true, task: store.get(id) });
+                    // 旧任务的直链已过期（HTTP 410）：先按 videoId 重新解析拿新签名直链
+                    const refreshed = await queue.refreshTaskUrl(task);
+                    const queued = queue.retry(id);
+                    sendJson(res, queued ? 200 : 409, { ok: queued, refreshed, task: store.get(id) });
                     return;
                 }
                 if (req.method === 'GET') {
@@ -216,6 +281,7 @@ function createHandler(ctx) {
                 const tasks = store.list({ limit: 5000 });
                 const downloaded = [];
                 const downloading = [];
+                const failed = [];
                 const seen = {};
 
                 tasks.forEach((task) => {
@@ -236,6 +302,15 @@ function createHandler(ctx) {
                             title: task.title,
                             percent: task.percent || 0,
                         });
+                    } else if (task.status === 'error') {
+                        failed.push({
+                            id: task.id,
+                            videoId: task.videoId,
+                            title: task.title,
+                            error: task.error || '',
+                            attempts: task.attempts || 0,
+                            updatedAt: task.finishedAt || task.updatedAt || '',
+                        });
                     }
                 });
 
@@ -251,7 +326,12 @@ function createHandler(ctx) {
                     ok: true,
                     downloaded,
                     downloading,
-                    counts: { downloaded: downloaded.length, downloading: downloading.length },
+                    failed,
+                    counts: {
+                        downloaded: downloaded.length,
+                        downloading: downloading.length,
+                        failed: failed.length,
+                    },
                     time: nowIso(),
                 });
                 return;

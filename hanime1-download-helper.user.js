@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hanime1 专用视频直链提取
 // @namespace    http://tampermonkey.net/
-// @version      5.3.0
+// @version      5.4.0
 // @description  播放页/下载页/搜索页一键下载最高画质；列表页支持勾选批量下载、并发调度、右上角通知、失败重试、已下载记录与设置面板
 // @author       Gemini
 // @homepageURL  https://github.com/abcdpm/Hanime1DownloadHelper
@@ -1413,6 +1413,7 @@
         syncInFlight = true;
         return serverRequest('GET', '/api/sync')
             .then(function (data) {
+                autoHealFailed(data && data.failed);
                 var merged = mergeSyncedHistory(getHistory(), (data && data.downloaded) || [], Date.now());
                 if (!merged.added.length) return 0;
                 historyCache = merged.history;
@@ -1438,6 +1439,47 @@
         if (!syncConfigured()) return;
         setTimeout(function () { syncServerDownloads({ force: true }); }, 4000);
         setTimeout(function () { syncServerDownloads({ force: true }); }, 12000);
+    }
+
+    /* ---- 过期直链（HTTP 403/404/410）自动修复：浏览器里重新解析 → 回填服务端并重新入队 ---- */
+    var healAttempted = {};
+    var healCounts = {};
+
+    function autoHealFailed(list) {
+        if (!list || !list.length) return;
+        var pending = [];
+        list.forEach(function (item) {
+            if (!item || !item.id || !item.videoId) return;
+            if (!/HTTP (403|404|410)\b/i.test(String(item.error || ''))) return;
+            if ((healCounts[item.id] || 0) >= 2) return;
+            var key = item.id + '|' + (item.updatedAt || '');
+            if (healAttempted[key]) return;
+            healAttempted[key] = Date.now();
+            pending.push(item);
+        });
+        pending.slice(0, 3).forEach(function (item) {
+            healCounts[item.id] = (healCounts[item.id] || 0) + 1;
+            resolveBestLink(item.videoId, { force: true })
+                .then(function (entry) {
+                    var best = entry && entry.best;
+                    if (!best || !best.url) throw new Error('未解析到直链');
+                    if (!isUrlFresh(best)) throw new Error('解析到的直链仍是过期的');
+                    var title = (entry && entry.title) || item.title || '';
+                    return serverRequest('POST', '/api/tasks/' + encodeURIComponent(item.id) + '/renew', {
+                        url: best.url,
+                        quality: best.quality || 0,
+                        fileName: buildFileName(title, best),
+                        referer: 'https://hanime1.me/',
+                    });
+                })
+                .then(function () {
+                    toast('已自动刷新过期直链：' + (item.title || item.videoId));
+                    scheduleServerSync();
+                })
+                .catch(function (err) {
+                    console.warn('[Hanime1 下载助手] 自动刷新直链失败', item.id, err);
+                });
+        });
     }
 
     function startSyncLoop() {

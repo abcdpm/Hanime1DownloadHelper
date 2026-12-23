@@ -34,6 +34,11 @@ const DEFAULTS = {
 
     maxTasks: 500,                  // 内存/磁盘中保留的任务数上限
     apiKey: '',                     // 留空则首次启动自动生成
+
+    // ---- 过期直链重新解析（重试失败任务时按 videoId 重新抓页面拿新签名直链）----
+    resolver: true,
+    resolveBase: 'https://hanime1.me',
+    resolveCookie: '',              // 可选：浏览器 Cookie（命中 Cloudflare 人机验证/登录墙时使用）
     publicUrl: '',                  // 仅用于 Web UI 展示
     logLimit: 500,
 };
@@ -58,11 +63,14 @@ const ENV_MAP = {
     HF_KEEP_TMP: 'keepTmp',
     HF_MAX_TASKS: 'maxTasks',
     HF_API_KEY: 'apiKey',
+    HF_RESOLVER: 'resolver',
+    HF_RESOLVE_BASE: 'resolveBase',
+    HF_RESOLVE_COOKIE: 'resolveCookie',
     HF_PUBLIC_URL: 'publicUrl',
     HF_LOG_LIMIT: 'logLimit',
 };
 
-const BOOLEAN_KEYS = ['process', 'keepTmp'];
+const BOOLEAN_KEYS = ['process', 'keepTmp', 'resolver'];
 
 function toInt(value, fallback) {
     const n = parseInt(value, 10);
@@ -131,6 +139,8 @@ class Config {
         d.dataDir = path.resolve(String(d.dataDir || DEFAULTS.dataDir));
         d.downloadDir = path.resolve(String(d.downloadDir || DEFAULTS.downloadDir));
         d.apiKey = String(d.apiKey || '').trim();
+        d.resolveBase = String(d.resolveBase || DEFAULTS.resolveBase).trim().replace(/\/+$/, '') || DEFAULTS.resolveBase;
+        d.resolveCookie = String(d.resolveCookie || '').trim();
     }
 
     get(key) {
@@ -154,10 +164,11 @@ class Config {
         }
     }
 
-    /** 给 Web UI 用的只读快照（不含 apiKey） */
+    /** 给 Web UI 用的只读快照（不含 API Key 与站点 Cookie） */
     snapshot() {
         const out = Object.assign({}, this.data);
         delete out.apiKey;
+        delete out.resolveCookie;
         return out;
     }
 }

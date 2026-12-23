@@ -4,6 +4,7 @@
  * 单个任务流程：queued → downloading → processing → done / error / cancelled
  */
 const { sleep, nowIso } = require('./util');
+const { isUrlFresh } = require('./resolver');
 
 class QueueManager {
     constructor(options) {
@@ -13,6 +14,7 @@ class QueueManager {
         this.logger = opts.logger;
         this.downloader = opts.downloader;
         this.processor = opts.processor;
+        this.resolver = opts.resolver || null;
         this.pending = [];
         this.running = 0;
         this.stopped = true;
@@ -54,6 +56,39 @@ class QueueManager {
         }
     }
 
+    /**
+     * 重新解析过期直链并写回任务（缓存的旧直链 / 403·404·410 失败后调用）
+     * @returns {Promise<boolean>} 是否成功换到新直链
+     */
+    async refreshTaskUrl(task) {
+        if (!this.resolver || !task || !task.videoId) return false;
+        const fresh = await this.resolver.resolve(task.videoId, { preferQuality: task.quality || 0 }).catch((err) => {
+            this.logger.warn('重新解析直链失败（' + (task.title || task.videoId) + '）: ' + err.message);
+            return null;
+        });
+        if (!fresh || !fresh.url) return false;
+
+        task.url = fresh.url;
+        task.referer = fresh.referer || task.referer || '';
+        this.store.update(task.id, {
+            url: fresh.url,
+            quality: fresh.quality || task.quality || 0,
+            referer: task.referer || '',
+            resolvedAt: nowIso(),
+            resolvedFrom: fresh.source || 'resolver',
+        });
+        this.logger.info('已重新解析直链（' + (fresh.quality || '?') + 'p，来源 ' + (fresh.source || 'resolver') + '）: ' +
+            (task.title || task.videoId));
+        return true;
+    }
+
+    /** 本次尝试前是否需要换新直链：链接已过期，或上次因 403/404/410 被拒 */
+    needsFreshUrl(task, lastError) {
+        if (!this.resolver || !task || !task.videoId) return false;
+        if (!isUrlFresh(task.url)) return true;
+        return !!(lastError && /HTTP (403|404|410)\b/i.test(lastError.message || ''));
+    }
+
     async runTask(task) {
         const cfg = this.config.data;
         const attempts = Math.max(1, (cfg.retry || 0) + 1);
@@ -71,6 +106,12 @@ class QueueManager {
         for (let attempt = 1; attempt <= attempts; attempt++) {
             if (task.cancelled) break;
             this.store.update(task.id, { attempts: attempt });
+
+            // 旧任务保存的是当时带 secure 签名的直链（约 24h 过期）：过期或上次 403/404/410 就换新链
+            if (this.needsFreshUrl(task, lastError)) {
+                await this.refreshTaskUrl(task);
+                if (task.cancelled) break;
+            }
 
             try {
                 let lastTick = 0;
