@@ -150,23 +150,36 @@ Hanime1 视频直链解析 / 最高画质下载助手（油猴用户脚本）
                                       └─ 文件时间重置为当前时间 → downloads/
 ```
 
+### 仓库结构（构建相关文件都在根目录）
+
+```
+Hanime1DownloadHelper/
+├─ Dockerfile  docker-compose.yml  entrypoint.sh     # 镜像 / 编排 / 容器入口（构建上下文 = 仓库根）
+├─ .dockerignore  .env.example  .env(gitignore)      # 构建上下文过滤 / 发布配置
+├─ build-and-push.sh  build-and-push.bat             # 构建并推送（标准脚本，双标签）
+├─ .vscode/{tasks.json, settings.json}               # VS Code Task Buttons
+├─ hanime1-download-helper.user.js                   # 油猴脚本
+├─ tests/  scripts/                                  # 测试与测试总控
+└─ server/                                           # NAS 服务源码（server.js / src / public / package.json）
+```
+
 ### 部署
 
 ```bash
-cd server
+# 在仓库根目录执行
 cp .env.example .env           # 首次：填写 DOCKER_USER / IMAGE_NAME / VERSION（VERSION 严格 X.Y.Z）
 ./build-and-push.sh            # 默认 patch +1（1.2.0 → 1.2.1）：构建并推送 :<新版本> 与 :latest，成功后才回写 .env
 # Windows: build-and-push.bat（参数/行为与 .sh 一致）
 # 其它常用参数：--no-push（只构建）/ --no-bump（用当前 VERSION）/ --dry-run（只打印命令）/ --allow-overwrite
 #               --platform linux/amd64,linux/arm64（多架构自动走 docker buildx --push）
-scp .env docker-compose.yml nas:/path/to/server/
-ssh nas 'cd /path/to/server && docker compose pull && docker compose up -d'
+scp .env docker-compose.yml nas:/path/to/deploy/
+ssh nas 'cd /path/to/deploy && docker compose pull && docker compose up -d'
 docker logs hanime1-download-server    # 首次启动打印 API Key（也写入 data/api-key.txt）
 ```
 
 - `docker-compose.yml` 默认映射 `10093:8787`，挂载 `./data`（配置/任务/Key）与 `./downloads`（成品视频）；
   镜像为 `${DOCKER_USER:-llllalex}/${IMAGE_NAME:-hanime1-download-server}:${VERSION:-latest}`——复制 `.env` 后版本即锁定，未设 `VERSION` 时才回退 `:latest`。
-- `server/.vscode/tasks.json` + `settings.json` 提供 **Build & Push / Build Only / Dry Run** 三个任务按钮（Task Buttons 扩展）。
+- `.vscode/tasks.json` + `settings.json` 提供 **Build & Push / Build Only / Dry Run** 三个任务按钮（Task Buttons 扩展）。
 - 旧键名 `DOCKERHUB_USER` / `IMAGE_TAG` 与位置参数 `./build-and-push.sh 1.1.0 myuser` 已弃用，统一改用 `.env` 标准键（`DOCKER_USER` / `IMAGE_NAME` / `VERSION`）。
 
 ### 构建加速（中国大陆）

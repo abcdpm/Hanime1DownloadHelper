@@ -56,7 +56,7 @@ ENV_DOCKERFILE="$(env_get DOCKERFILE)"
 ENV_PLATFORM="$(env_get PLATFORM)"
 DOCKERFILE="${DOCKERFILE:-${ENV_DOCKERFILE:-Dockerfile}}"
 PLATFORM="${PLATFORM_OVERRIDE:-${PLATFORM:-${ENV_PLATFORM:-linux/amd64}}}"
-[ -f "$DOCKERFILE" ] || die "缺少 $DOCKERFILE（请在 server/ 目录运行）"
+[ -f "$DOCKERFILE" ] || die "缺少 $DOCKERFILE（请在仓库根目录运行）"
 
 DOCKER_USER="$(env_get DOCKER_USER)"
 IMAGE_NAME="$(env_get IMAGE_NAME)"

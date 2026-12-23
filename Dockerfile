@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ==========================================================
-# Hanime1 NAS 下载服务镜像
+# Hanime1 NAS 下载服务镜像（构建上下文 = 仓库根目录）
 # 构建并推送:  ./build-and-push.sh   （Windows: build-and-push.bat）
 # 本地构建:    docker build -t hanime1-download-server:dev .
 #
@@ -32,13 +32,13 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends ffmpeg ca-certificates; \
     rm -rf /var/lib/apt/lists/*
 
-COPY package.json ./
+COPY server/package.json server/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm install --omit=dev --no-audit --no-fund --registry="${NPM_REGISTRY}"
+    npm ci --omit=dev --no-audit --no-fund --registry="${NPM_REGISTRY}"
 
-COPY server.js ./
-COPY src ./src
-COPY public ./public
+COPY server/server.js ./
+COPY server/src ./src
+COPY server/public ./public
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh
 

@@ -59,13 +59,13 @@ layer() {
 
 layer "L1" "静态与配置" '
 set -e
-bash -n scripts/run-tests.sh scripts/test-userscript.sh scripts/test-server.sh server/build-and-push.sh server/entrypoint.sh
+bash -n scripts/run-tests.sh scripts/test-userscript.sh scripts/test-server.sh build-and-push.sh entrypoint.sh
 node --check hanime1-download-helper.user.js
 for f in tests/parser.test.js tests/dom.test.js tests/admin.test.js tests/server.test.js server/server.js server/src/*.js server/public/app.js; do node --check "$f"; done
-node -e "for (const p of [\"package.json\",\"server/package.json\",\"server/.vscode/tasks.json\",\"server/.vscode/settings.json\"]) JSON.parse(require(\"fs\").readFileSync(p,\"utf8\"));"
-bash /workspace/documents/tooling/dockerfile-check.sh server >/dev/null
+node -e "for (const p of [\"package.json\",\"server/package.json\",\".vscode/tasks.json\",\".vscode/settings.json\"]) JSON.parse(require(\"fs\").readFileSync(p,\"utf8\"));"
+bash /workspace/documents/tooling/dockerfile-check.sh . >/dev/null
 if docker image inspect hadolint/hadolint:2.12.0 >/dev/null 2>&1; then
-  bash /workspace/documents/tooling/run-hadolint.sh server /workspace/documents/tooling/.hadolint.yaml >/dev/null
+  bash /workspace/documents/tooling/run-hadolint.sh . /workspace/documents/tooling/.hadolint.yaml >/dev/null
 fi
 ' 'bash -n / node --check / JSON 校验 / dockerfile-check / hadolint'
 
@@ -81,19 +81,19 @@ if [ "$SKIP_ENV" -eq 1 ]; then
 else
   layer "L5" "环境与联动" '
 set -e
-git check-ignore -q server/.env
-grep -qxF ".env" server/.dockerignore
-grep -qxF "!.env.example" server/.dockerignore
-MODE_LINE="$(git ls-files -s server/build-and-push.sh | cut -d" " -f1)"
+git check-ignore -q .env
+grep -qxF ".env" .dockerignore
+grep -qxF "!.env.example" .dockerignore
+MODE_LINE="$(git ls-files -s build-and-push.sh | cut -d" " -f1)"
 [ "$MODE_LINE" = "100755" ]
-BEFORE="$(sha256sum server/.env | cut -d" " -f1)"
-(cd server && ./build-and-push.sh --dry-run >/dev/null)
-AFTER="$(sha256sum server/.env | cut -d" " -f1)"
+BEFORE="$(sha256sum .env | cut -d" " -f1)"
+./build-and-push.sh --dry-run >/dev/null
+AFTER="$(sha256sum .env | cut -d" " -f1)"
 [ "$BEFORE" = "$AFTER" ]
-grep -qE "^VERSION=[0-9]+\.[0-9]+\.[0-9]+$" server/.env.example
+grep -qE "^VERSION=[0-9]+\.[0-9]+\.[0-9]+$" .env.example
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  (cd server && docker compose config -q)
-  if (cd server && docker compose config --images 2>/dev/null | grep -q ":latest$"); then
+  docker compose config -q
+  if docker compose config --images 2>/dev/null | grep -q ":latest$"; then
     echo "compose 镜像仍为 :latest" >&2
     exit 1
   fi

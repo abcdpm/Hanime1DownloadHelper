@@ -1,0 +1,26 @@
+# 依赖与运行时数据
+node_modules
+data
+downloads
+server/data
+server/downloads
+# 测试 / 开发 / 示例（不进入镜像上下文）
+test
+tests
+Sample
+scripts
+.vscode
+*.log
+# 版本控制
+.git
+.gitignore
+# 秘密文件：只放行示例
+.env
+.env.*
+!.env.example
+# 镜像 / 编排 / 发布脚本 / 文档（不需要进上下文）
+Dockerfile*
+docker-compose*.yml
+build-and-push.*
+/package-lock.json
+README.md
