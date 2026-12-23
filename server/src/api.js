@@ -140,11 +140,18 @@ function createHandler(ctx) {
         try {
             // ---------- 任务列表 ----------
             if (req.method === 'GET' && pathname === '/api/tasks') {
-                const tasks = store.list({
-                    status: url.searchParams.get('status') || '',
-                    limit: url.searchParams.get('limit') || 200,
-                });
-                sendJson(res, 200, { tasks, stats: store.stats() });
+                const status = url.searchParams.get('status') || '';
+                const allowedStatus = ['queued', 'downloading', 'processing', 'done', 'error', 'cancelled'];
+                const exclude = String(url.searchParams.get('exclude') || '')
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter((s) => allowedStatus.indexOf(s) !== -1);
+                const limitParam = parseInt(url.searchParams.get('limit'), 10);
+                const limit = Math.min(2000, Math.max(1, isNaN(limitParam) ? 200 : limitParam));
+
+                const tasks = store.list({ status, exclude, limit });
+                const hidden = exclude.length ? store.count({ status }) - store.count({ status, exclude }) : 0;
+                sendJson(res, 200, { tasks, stats: store.stats(), hidden, limit });
                 return;
             }
 

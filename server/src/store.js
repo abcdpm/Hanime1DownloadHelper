@@ -81,15 +81,30 @@ class TaskStore {
         return true;
     }
 
-    list(options) {
+    /** 按 status / exclude 过滤（exclude 支持数组或逗号分隔字符串） */
+    filter(options) {
         const opts = options || {};
         let out = this.tasks;
         if (opts.status) {
             const wanted = String(opts.status).split(',');
             out = out.filter((t) => wanted.indexOf(t.status) !== -1);
         }
+        if (opts.exclude) {
+            const banned = Array.isArray(opts.exclude) ? opts.exclude : String(opts.exclude).split(',');
+            if (banned.length) out = out.filter((t) => banned.indexOf(t.status) === -1);
+        }
+        return out;
+    }
+
+    list(options) {
+        const opts = options || {};
         const limit = Math.max(1, parseInt(opts.limit, 10) || 200);
-        return out.slice(0, limit);
+        return this.filter(opts).slice(0, limit);
+    }
+
+    /** 满足过滤条件的任务条数（用于计算 hidden） */
+    count(options) {
+        return this.filter(options).length;
     }
 
     prune() {

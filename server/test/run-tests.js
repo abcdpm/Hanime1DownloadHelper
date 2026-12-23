@@ -190,6 +190,32 @@ async function run() {
         assert.strictEqual(a.url, 'http://x/a.mp4');
     });
 
+    await test('store.list 支持 exclude 排除状态（先过滤再截断）', () => {
+        const dir = tmpDir('store-');
+        const store = new TaskStore({ dataDir: dir, maxTasks: 50, logger: quietLogger() });
+        store.add({ id: 'd1', title: 'D1', url: 'http://x/d1.mp4' });
+        store.add({ id: 'd2', title: 'D2', url: 'http://x/d2.mp4' });
+        store.add({ id: 'e1', title: 'E1', url: 'http://x/e1.mp4' });
+        store.add({ id: 'q1', title: 'Q1', url: 'http://x/q1.mp4' });
+        store.update('d1', { status: 'done' });
+        store.update('d2', { status: 'done' });
+        store.update('e1', { status: 'error' });
+        store.update('q1', { status: 'queued' });
+
+        const visible = store.list({ exclude: ['done'], limit: 100 });
+        assert.deepStrictEqual(visible.map((t) => t.id).sort(), ['e1', 'q1'], '应排除已完成任务');
+        assert.strictEqual(store.count({}), 4);
+        assert.strictEqual(store.count({ exclude: ['done'] }), 2);
+
+        // exclude 也支持逗号分隔字符串
+        assert.deepStrictEqual(store.list({ exclude: 'done,error', limit: 100 }).map((t) => t.id), ['q1']);
+
+        // 先排除再截断：limit=1 时也要拿到非 done 的任务
+        const limited = store.list({ exclude: ['done'], limit: 1 });
+        assert.strictEqual(limited.length, 1);
+        assert.notStrictEqual(limited[0].status, 'done', '截断应发生在排除之后');
+    });
+
     await test('重启恢复：下载中任务回到排队', () => {
         const dir = tmpDir('store-');
         const store = new TaskStore({ dataDir: dir, maxTasks: 50, logger: quietLogger() });
@@ -434,11 +460,16 @@ async function run() {
         try {
             const home = await fetch(base + '/');
             assert.strictEqual(home.status, 200);
-            assert.ok(/Hanime1 NAS 下载服务/.test(await home.text()), '管理页应可访问');
+            const pageHtml = await home.text();
+            assert.ok(/Hanime1 NAS 下载服务/.test(pageHtml), '管理页应可访问');
+            assert.ok(/id="toggleDone"/.test(pageHtml), '管理页应有「隐藏已完成」按钮');
+            assert.ok(/隐藏已完成/.test(pageHtml));
 
             const appJs = await fetch(base + '/app.js');
             assert.strictEqual(appJs.status, 200);
-            assert.ok(/管理页脚本/.test(await appJs.text()), '前端脚本应可访问');
+            const appText = await appJs.text();
+            assert.ok(/管理页脚本/.test(appText), '前端脚本应可访问');
+            assert.ok(/exclude/.test(appText) && /toggleDone/.test(appText), '前端应带「隐藏已完成」逻辑');
 
             const health = await fetch(base + '/api/health').then((r) => r.json());
             assert.strictEqual(health.ok, true);
@@ -530,6 +561,21 @@ async function run() {
             assert.strictEqual((await fetch(base + '/api/state', {
                 method: 'PUT', body: JSON.stringify({ downloaded: {} }),
             })).status, 401);
+
+            // ---- 任务列表：exclude=done 隐藏已完成 + hidden 计数 ----
+            const allList = await fetch(base + '/api/tasks', { headers: auth }).then((r) => r.json());
+            assert.strictEqual(allList.hidden, 0, '不带 exclude 时 hidden 应为 0');
+            assert.ok(allList.tasks.some((t) => t.status === 'done'), '默认应返回已完成任务');
+
+            const noDone = await fetch(base + '/api/tasks?exclude=done&limit=500', { headers: auth }).then((r) => r.json());
+            assert.strictEqual(noDone.tasks.some((t) => t.status === 'done'), false, 'exclude=done 不应返回已完成任务');
+            assert.ok(noDone.hidden >= 1, 'hidden 应统计被隐藏的已完成数：' + noDone.hidden);
+            assert.strictEqual(noDone.stats.done, allList.stats.done, 'stats 仍应为全量统计');
+            assert.strictEqual(noDone.limit, 500, 'limit 参数应生效');
+
+            const badExclude = await fetch(base + '/api/tasks?exclude=notastatus', { headers: auth }).then((r) => r.json());
+            assert.strictEqual(badExclude.hidden, 0, '非法 exclude 值应被忽略');
+            assert.ok(badExclude.tasks.some((t) => t.status === 'done'), '非法 exclude 不应过滤任何任务');
 
             // 删除任务记录
             await fetch(base + '/api/tasks/' + id + '?remove=1', { method: 'DELETE', headers: auth });

@@ -2,7 +2,8 @@
 'use strict';
 
 const KEY_STORE = 'hanime1-nas:key';
-const state = { tasks: [], filter: '' };
+const HIDE_DONE_KEY = 'hanime1-nas:hideDone';
+const state = { tasks: [], filter: '', hideDone: localStorage.getItem(HIDE_DONE_KEY) === '1', hidden: 0 };
 
 function $(id) { return document.getElementById(id); }
 function apiKey() { return localStorage.getItem(KEY_STORE) || ''; }
@@ -48,7 +49,10 @@ function renderTasks() {
     tbody.textContent = '';
     const list = state.tasks;
     if (!list.length) {
-        tbody.appendChild(el('tr', {}, [el('td', { colspan: '5', class: 'muted', text: '暂无任务' })]));
+        const empty = state.hideDone && state.hidden
+            ? '没有符合条件的任务（已隐藏 ' + state.hidden + ' 个已完成）'
+            : '暂无任务';
+        tbody.appendChild(el('tr', {}, [el('td', { colspan: '5', class: 'muted', text: empty })]));
         return;
     }
     list.forEach((task) => {
@@ -151,20 +155,36 @@ async function refresh() {
         $('stats').textContent = '共 ' + health.stats.total + ' · 完成 ' + health.stats.done +
             ' · 失败 ' + health.stats.error + ' · 并发 ' + health.concurrency;
 
-        const query = state.filter ? ('?status=' + encodeURIComponent(state.filter)) : '';
+        const params = new URLSearchParams();
+        if (state.filter) params.set('status', state.filter);
+        if (state.hideDone) params.set('exclude', 'done');
+        params.set('limit', '500');
+        const query = '?' + params.toString();
         const [tasksRes, configRes, logsRes] = await Promise.all([
             api('/api/tasks' + query),
             api('/api/config'),
             api('/api/logs?limit=80'),
         ]);
         state.tasks = tasksRes.tasks || [];
+        state.hidden = Number(tasksRes.hidden) || 0;
         renderTasks();
+        renderToggle();
         renderConfig(configRes.config || {});
         $('logs').textContent = (logsRes.logs || []).map((item) =>
             '[' + item.at + '] ' + item.level.toUpperCase() + ' ' + item.message).join('\n') || '-';
     } catch (err) {
         $('health').textContent = err.message;
     }
+}
+
+function renderToggle() {
+    const btn = $('toggleDone');
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', state.hideDone ? 'true' : 'false');
+    btn.className = state.hideDone ? 'primary' : '';
+    btn.textContent = state.hideDone
+        ? ('显示已完成' + (state.hidden ? '（已隐藏 ' + state.hidden + ' 个）' : ''))
+        : '隐藏已完成';
 }
 
 function init() {
@@ -178,7 +198,14 @@ function init() {
         state.filter = event.target.value;
         refresh();
     };
+    $('toggleDone').onclick = () => {
+        state.hideDone = !state.hideDone;
+        localStorage.setItem(HIDE_DONE_KEY, state.hideDone ? '1' : '0');
+        renderToggle();
+        refresh();
+    };
     $('saveConfig').onclick = saveConfig;
+    renderToggle();
     refresh();
     setInterval(refresh, 3000);
 }
